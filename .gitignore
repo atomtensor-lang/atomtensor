@@ -1,0 +1,44 @@
+# Rust
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# Build artifacts
+*.exe
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.lib
+*.exp
+
+# C build output
+examples/*.exe
+examples/*.c
+examples/mnist.csv
+examples/generate_mnist.py
+examples/mnist_debug.exe
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Archives
+*.7z
+*.zip
+*.tar.gz
+
+# MinGW (downloaded)
+mingw64/
+mingw64.7z
+
+# Logs
+*.log
