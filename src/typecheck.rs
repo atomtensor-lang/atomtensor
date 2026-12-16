@@ -1,8 +1,9 @@
-use anyhow::{Result, Context, bail};
+use anyhow::{Result, bail};
 use std::collections::HashMap;
-use crate::ast::*;
+use crate::ast::{Stmt, Expr, DType, Shape, Dim, ModelDef, BinOp, UnaryOp, TopLevel, Slice, Field};
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct TypeEnv {
     pub vars: HashMap<String, (DType, Shape)>,
     pub models: HashMap<String, ModelDef>,
@@ -40,12 +41,14 @@ impl TypeEnv {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct AutogradGraph {
     pub nodes: Vec<AutogradNode>,
     pub output: usize,
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct AutogradNode {
     pub op: AutogradOp,
     pub inputs: Vec<usize>,
@@ -54,6 +57,7 @@ pub struct AutogradNode {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum AutogradOp {
     MatMul,
     Add,
@@ -108,9 +112,14 @@ fn check_stmt(env: &mut TypeEnv, local: &mut HashMap<String, (DType, Shape)>, st
         }
         Stmt::Return(expr) => { infer_expr(env, local, expr)?; }
         Stmt::Call(expr) => { infer_expr(env, local, expr)?; }
-        Stmt::For { var, start, end, body } => {
-            local.insert(var.clone(), (DType::I32, Shape(vec![Dim::Fixed(1)])));
+        Stmt::For { var: _var, start: _start, end: _end, body } => {
+            local.insert(_var.clone(), (DType::I32, Shape(vec![Dim::Fixed(1)])));
             for stmt in body { check_stmt(env, local, stmt)?; }
+        }
+        Stmt::If { cond, then_body, else_body } => {
+            infer_expr(env, local, cond)?;
+            for stmt in then_body { check_stmt(env, local, stmt)?; }
+            for stmt in else_body { check_stmt(env, local, stmt)?; }
         }
     }
     Ok(())
@@ -130,6 +139,9 @@ fn infer_expr(env: &mut TypeEnv, local: &HashMap<String, (DType, Shape)>, expr: 
             if dl != dr { bail!("dtype mismatch: {} vs {}", dl, dr); }
             let shape = unify_shape_binop(op, &sl, &sr)?;
             Ok((dl, shape))
+        }
+        Expr::UnaryOp { op: _, expr } => {
+            infer_expr(env, local, expr)
         }
         Expr::Call { name, args } => {
             for arg in args { infer_expr(env, local, arg)?; }
@@ -244,8 +256,13 @@ fn build_stmt(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
         }
         Stmt::Return(expr) => { build_expr(env, nodes, var_map, expr)?; }
         Stmt::Call(expr) => { build_expr(env, nodes, var_map, expr)?; }
-        Stmt::For { var, start, end, body } => {
-            for _ in *start..*end { for stmt in body { build_stmt(env, nodes, var_map, stmt)?; } }
+        Stmt::For { var: _var, start: _start, end: _end, body } => {
+            for _ in *_start..*_end { for stmt in body { build_stmt(env, nodes, var_map, stmt)?; } }
+        }
+        Stmt::If { cond, then_body, else_body } => {
+            build_expr(env, nodes, var_map, cond)?;
+            for stmt in then_body { build_stmt(env, nodes, var_map, stmt)?; }
+            for stmt in else_body { build_stmt(env, nodes, var_map, stmt)?; }
         }
     }
     Ok(())
@@ -275,6 +292,9 @@ fn build_expr(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
             let idx = nodes.len();
             nodes.push(AutogradNode { op, inputs: vec![l, r], shape, dtype });
             Ok(idx)
+        }
+        Expr::UnaryOp { op: _, expr } => {
+            build_expr(env, nodes, var_map, expr)
         }
         Expr::Call { name, args } => {
             let mut input_idxs = Vec::new();

@@ -1,0 +1,2 @@
+at_load_csv: loaded 3000 rows, 322 cols from mnist.csv
+at_load_csv: loaded 786849 values

@@ -47,6 +47,7 @@ pub enum Expr {
     LiteralStr(String),
     Var(String),
     BinaryOp { left: Box<Expr>, op: BinOp, right: Box<Expr> },
+    UnaryOp { op: UnaryOp, expr: Box<Expr> },
     Call { name: String, args: Vec<Expr> },
     TensorLit(Vec<Expr>),
     Index { base: String, indices: Vec<Slice> },
@@ -54,6 +55,9 @@ pub enum Expr {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BinOp { MatMul, Add, Sub, Mul, Div }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UnaryOp { Neg, Not }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Slice { Range(Option<usize>, Option<usize>), Index(usize), Expr(Box<Expr>) }
@@ -64,6 +68,7 @@ pub enum Stmt {
     Return(Expr),
     Call(Expr),
     For { var: String, start: usize, end: usize, body: Vec<Stmt> },
+    If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt> },
 }
 
 #[derive(Debug, Clone, PartialEq)]

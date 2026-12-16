@@ -17,6 +17,10 @@ void at_arena_free(Arena *a) {
     free(a);
 }
 
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 void* at_arena_alloc(Arena *a, size_t bytes) {
     size_t aligned = (bytes + 7) & ~7;
     if (a->used + aligned > a->size) return NULL;
@@ -235,17 +239,32 @@ void at_load_csv(const char *path, Tensor *out) {
         exit(1);
     }
     
-    // Count rows and columns
-    char line[4096];
+    // Large fixed buffer (65536 bytes >> 785 cols x ~22 chars per value ≈ 17KB)
+    #define CSV_LINE_BUF 65536
+    char line_buf[CSV_LINE_BUF];
+    
+    // Phase 1: Count rows and columns
     size_t rows = 0, cols = 0;
-    while (fgets(line, sizeof(line), f)) {
+    while (fgets(line_buf, CSV_LINE_BUF, f)) {
+        // Strip newline/carriage return
+        size_t len = strlen(line_buf);
+        while (len > 0 && (line_buf[len-1] == '\n' || line_buf[len-1] == '\r')) {
+            line_buf[--len] = '\0';
+        }
+        
         if (rows == 0) {
-            char *tok = strtok(line, ",");
-            while (tok) { cols++; tok = strtok(NULL, ","); }
+            // Count commas in first line → cols = commas + 1
+            size_t commas = 0;
+            for (size_t i = 0; i < len; i++) {
+                if (line_buf[i] == ',') commas++;
+            }
+            cols = commas + 1;
         }
         rows++;
     }
     rewind(f);
+    
+    fprintf(stderr, "at_load_csv: %zu rows, %zu cols from %s\n", rows, cols, path);
     
     out->data = (float*)malloc(rows * cols * sizeof(float));
     out->shape = (size_t*)malloc(2 * sizeof(size_t));
@@ -253,13 +272,33 @@ void at_load_csv(const char *path, Tensor *out) {
     out->shape[1] = cols;
     out->ndim = 2;
     
+    // Phase 2: Read data
     size_t idx = 0;
-    while (fgets(line, sizeof(line), f)) {
-        char *tok = strtok(line, ",");
-        while (tok) {
-            out->data[idx++] = (float)atof(tok);
-            tok = strtok(NULL, ",");
+    while (fgets(line_buf, CSV_LINE_BUF, f)) {
+        size_t len = strlen(line_buf);
+        while (len > 0 && (line_buf[len-1] == '\n' || line_buf[len-1] == '\r')) {
+            line_buf[--len] = '\0';
+        }
+        
+        // Manual comma-separated parsing (no strtok_r dependency)
+        size_t start = 0;
+        for (size_t i = 0; i <= len; i++) {
+            if (line_buf[i] == ',' || line_buf[i] == '\0') {
+                if (idx < rows * cols) {
+                    line_buf[i] = '\0';
+                    out->data[idx++] = (float)atof(line_buf + start);
+                }
+                start = i + 1;
+            }
         }
     }
+    
+    if (idx != rows * cols) {
+        fprintf(stderr, "at_load_csv: WARNING - expected %zu values, got %zu\n", rows * cols, idx);
+        for (size_t i = idx; i < rows * cols; i++) {
+            out->data[i] = 0.0f;
+        }
+    }
+    
     fclose(f);
 }
