@@ -1,205 +1,544 @@
 use std::fs::File;
 use std::io::Write;
-use anyhow::{Result, Context};
-use crate::typecheck::AutogradGraph;
+use crate::typecheck::{AutogradGraph, AutogradOp, AutogradNode};
+use crate::ast::{Shape, Dim};
 
-pub fn compile_program(_graphs: &[AutogradGraph], output: &str) -> Result<()> {
-    let mut out = File::create(output).context("failed to create C output file")?;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+pub fn compile_program(graphs: &[AutogradGraph], output: &str) -> Result<()> {
+    let mut out = File::create(output).map_err(|e| format!("failed to create C output file: {}", e))?;
     
     writeln!(out, "#include \"runtime/at.h\"")?;
     writeln!(out, "#include <stdio.h>")?;
-    writeln!(out, "#include <stdlib.h>\n")?;
+    writeln!(out, "#include <stdlib.h>")?;
+    writeln!(out, "#include <string.h>\n")?;
     
     writeln!(out, "int main() {{")?;
-    writeln!(out, "    Arena* arena = at_arena_new(64 * 1024 * 1024);")?;
+    writeln!(out, "    Arena* arena = at_arena_new(1024 * 1024 * 1024);")?;
+    writeln!(out, "    size_t N_dim = 0; // Will be set from data load")?;
     
-    // Model parameters + optimizer state
-    writeln!(out, "    Tensor w1 = {{0}}, w2 = {{0}};")?;
-    writeln!(out, "    Tensor m_w1 = {{0}}, v_w1 = {{0}};")?;
-    writeln!(out, "    Tensor m_w2 = {{0}}, v_w2 = {{0}};")?;
-    writeln!(out, "    int step = 0;")?;
+    // Process each graph (train/infer block)
+    for (graph_idx, graph) in graphs.iter().enumerate() {
+        writeln!(out, "\n    // ========== Graph {} (train/infer) ==========", graph_idx)?;
+        
+        // Single pass: emit nodes in order, handling loops and special calls
+        emit_graph(&mut out, graph)?;
+        
+        // Note: Final output printing is handled by print() calls in the program
+    }
     
-    // Pre-allocate model parameters
-    writeln!(out, "    w1.data = (float*)at_arena_alloc(arena, 784 * 128 * sizeof(float));")?;
-    writeln!(out, "    w1.shape = (size_t*)at_arena_alloc(arena, 2 * sizeof(size_t));")?;
-    writeln!(out, "    w1.shape[0] = 784; w1.shape[1] = 128; w1.ndim = 2;")?;
-    writeln!(out, "    for (int i = 0; i < 784*128; i++) w1.data[i] = ((float)rand() / RAND_MAX - 0.5f) * 0.01f;")?;
-    
-    writeln!(out, "    w2.data = (float*)at_arena_alloc(arena, 128 * 10 * sizeof(float));")?;
-    writeln!(out, "    w2.shape = (size_t*)at_arena_alloc(arena, 2 * sizeof(size_t));")?;
-    writeln!(out, "    w2.shape[0] = 128; w2.shape[1] = 10; w2.ndim = 2;")?;
-    writeln!(out, "    for (int i = 0; i < 128*10; i++) w2.data[i] = ((float)rand() / RAND_MAX - 0.5f) * 0.01f;")?;
-    
-    // Load data
-    writeln!(out, "    Tensor data = {{0}};")?;
-    writeln!(out, "    at_load_csv(\"mnist.csv\", &data);")?;
-    
-    // Training loop - 5 epochs
-    writeln!(out, "\n    for (int epoch = 0; epoch < 5; epoch++) {{")?;
-    writeln!(out, "        // Copy features (x) and labels (y) from row-major CSV (stride 785)")?;
-    writeln!(out, "        Tensor x = {{0}};")?;
-    writeln!(out, "        x.data = (float*)at_arena_alloc(arena, data.shape[0] * 784 * sizeof(float));")?;
-    writeln!(out, "        x.shape = (size_t*)at_arena_alloc(arena, 2 * sizeof(size_t));")?;
-    writeln!(out, "        x.shape[0] = data.shape[0];")?;
-    writeln!(out, "        x.shape[1] = 784;")?;
-    writeln!(out, "        x.ndim = 2;")?;
-    writeln!(out, "        for (size_t i = 0; i < data.shape[0]; i++) {{")?;
-    writeln!(out, "            for (size_t j = 0; j < 784; j++) {{")?;
-    writeln!(out, "                x.data[i * 784 + j] = data.data[i * 785 + j + 1];")?;
-    writeln!(out, "            }}")?;
-    writeln!(out, "        }}")?;
-    
-    writeln!(out, "        Tensor y = {{0}};")?;
-    writeln!(out, "        y.data = (float*)at_arena_alloc(arena, data.shape[0] * sizeof(float));")?;
-    writeln!(out, "        y.shape = (size_t*)at_arena_alloc(arena, 2 * sizeof(size_t));")?;
-    writeln!(out, "        y.shape[0] = data.shape[0];")?;
-    writeln!(out, "        y.shape[1] = 1;")?;
-    writeln!(out, "        y.ndim = 2;")?;
-    writeln!(out, "        for (size_t i = 0; i < data.shape[0]; i++) {{")?;
-    writeln!(out, "            y.data[i] = data.data[i * 785];")?;
-    writeln!(out, "        }}")?;
-    
-    // Forward: h1 = relu(x @ w1)
-    writeln!(out, "        Tensor h1 = {{0}};")?;
-    writeln!(out, "        at_matmul(&x, &w1, &h1, arena);")?;
-    writeln!(out, "        at_relu(&h1);")?;
-    
-    // Forward: out = softmax(h1 @ w2)
-    writeln!(out, "        Tensor out = {{0}};")?;
-    writeln!(out, "        at_matmul(&h1, &w2, &out, arena);")?;
-    writeln!(out, "        at_softmax(&out);")?;
-    
-    // Loss
-    writeln!(out, "        Tensor loss = {{0}};")?;
-    writeln!(out, "        at_cross_entropy(&out, &y, &loss);")?;
-    
-    // Backward
-    writeln!(out, "        Tensor grad_out = {{0}};")?;
-    writeln!(out, "        at_cross_entropy_grad(&out, &y, &grad_out);")?;
-    
-    // grad_h1 = grad_out @ w2.T
-    writeln!(out, "        Tensor grad_h1 = {{0}};")?;
-    writeln!(out, "        grad_h1.data = (float*)at_arena_alloc(arena, h1.shape[0] * h1.shape[1] * sizeof(float));")?;
-    writeln!(out, "        grad_h1.shape = (size_t*)at_arena_alloc(arena, 2 * sizeof(size_t));")?;
-    writeln!(out, "        grad_h1.shape[0] = h1.shape[0];")?;
-    writeln!(out, "        grad_h1.shape[1] = h1.shape[1];")?;
-    writeln!(out, "        grad_h1.ndim = 2;")?;
-    writeln!(out, "        for (size_t i = 0; i < h1.shape[0]; i++) {{")?;
-    writeln!(out, "            for (size_t k = 0; k < h1.shape[1]; k++) {{")?;
-    writeln!(out, "                float sum = 0;")?;
-    writeln!(out, "                for (size_t j = 0; j < 10; j++) {{")?;
-    writeln!(out, "                    sum += grad_out.data[i * 10 + j] * w2.data[k * 10 + j];")?;
-    writeln!(out, "                }}")?;
-    writeln!(out, "                grad_h1.data[i * h1.shape[1] + k] = sum;")?;
-    writeln!(out, "            }}")?;
-    writeln!(out, "        }}")?;
-    
-    // relu grad
-    writeln!(out, "        for (size_t i = 0; i < h1.shape[0] * h1.shape[1]; i++) {{")?;
-    writeln!(out, "            grad_h1.data[i] = (h1.data[i] > 0) ? grad_h1.data[i] : 0.0f;")?;
-    writeln!(out, "        }}")?;
-    
-    // grad_w2 = h1.T @ grad_out
-    writeln!(out, "        Tensor grad_w2 = {{0}};")?;
-    writeln!(out, "        grad_w2.data = (float*)at_arena_alloc(arena, 128 * 10 * sizeof(float));")?;
-    writeln!(out, "        grad_w2.shape = (size_t*)at_arena_alloc(arena, 2 * sizeof(size_t));")?;
-    writeln!(out, "        grad_w2.shape[0] = 128;")?;
-    writeln!(out, "        grad_w2.shape[1] = 10;")?;
-    writeln!(out, "        grad_w2.ndim = 2;")?;
-    writeln!(out, "        for (size_t k = 0; k < 128; k++) {{")?;
-    writeln!(out, "            for (size_t j = 0; j < 10; j++) {{")?;
-    writeln!(out, "                float sum = 0;")?;
-    writeln!(out, "                for (size_t i = 0; i < h1.shape[0]; i++) {{")?;
-    writeln!(out, "                    sum += h1.data[i * 128 + k] * grad_out.data[i * 10 + j];")?;
-    writeln!(out, "                }}")?;
-    writeln!(out, "                grad_w2.data[k * 10 + j] = sum;")?;
-    writeln!(out, "            }}")?;
-    writeln!(out, "        }}")?;
-    
-    // grad_w1 = x.T @ grad_h1
-    writeln!(out, "        Tensor grad_w1 = {{0}};")?;
-    writeln!(out, "        grad_w1.data = (float*)at_arena_alloc(arena, 784 * 128 * sizeof(float));")?;
-    writeln!(out, "        grad_w1.shape = (size_t*)at_arena_alloc(arena, 2 * sizeof(size_t));")?;
-    writeln!(out, "        grad_w1.shape[0] = 784;")?;
-    writeln!(out, "        grad_w1.shape[1] = 128;")?;
-    writeln!(out, "        grad_w1.ndim = 2;")?;
-    writeln!(out, "        for (size_t k = 0; k < 784; k++) {{")?;
-    writeln!(out, "            for (size_t j = 0; j < 128; j++) {{")?;
-    writeln!(out, "                float sum = 0;")?;
-    writeln!(out, "                for (size_t i = 0; i < h1.shape[0]; i++) {{")?;
-    writeln!(out, "                    sum += x.data[i * 784 + k] * grad_h1.data[i * 128 + j];")?;
-    writeln!(out, "                }}")?;
-    writeln!(out, "                grad_w1.data[k * 128 + j] = sum;")?;
-    writeln!(out, "            }}")?;
-    writeln!(out, "        }}")?;
-    
-    // Adam step for w1
-    writeln!(out, "        step++;")?;
-    writeln!(out, "        at_adam_step(&w1, &grad_w1, &m_w1, &v_w1, step, 0.001f, 0.9f, 0.999f, 1e-8f);")?;
-    
-    // Adam step for w2
-    writeln!(out, "        at_adam_step(&w2, &grad_w2, &m_w2, &v_w2, step, 0.001f, 0.9f, 0.999f, 1e-8f);")?;
-    
-    writeln!(out, "        printf(\"Epoch %d: loss=%f\\n\", epoch + 1, loss.data[0]);")?;
-    writeln!(out, "        // Evaluate model on first 100 samples after each epoch")?;
-    writeln!(out, "        if (epoch == 4) {{")?;
-    writeln!(out, "            // Compute accuracy (re-evaluate forward pass on sample data)")?;
-    writeln!(out, "            // Use the out tensor from last forward pass")?;
-    writeln!(out, "        }}")?;
-    writeln!(out, "    }}")?;
-    
-    writeln!(out, "    // Final evaluation: compute accuracy on all samples")?;
-    writeln!(out, "    // Forward pass on full dataset")?;
-    writeln!(out, "    Tensor eval_x = {{0}};")?;
-    writeln!(out, "    eval_x.data = (float*)at_arena_alloc(arena, data.shape[0] * 784 * sizeof(float));")?;
-    writeln!(out, "    eval_x.shape = (size_t*)at_arena_alloc(arena, 2 * sizeof(size_t));")?;
-    writeln!(out, "    eval_x.shape[0] = data.shape[0];")?;
-    writeln!(out, "    eval_x.shape[1] = 784;")?;
-    writeln!(out, "    eval_x.ndim = 2;")?;
-    writeln!(out, "    for (size_t i = 0; i < data.shape[0]; i++) {{")?;
-    writeln!(out, "        for (size_t j = 0; j < 784; j++) {{")?;
-    writeln!(out, "            eval_x.data[i * 784 + j] = data.data[i * 785 + j + 1];")?;
-    writeln!(out, "        }}")?;
-    writeln!(out, "    }}")?;
-    writeln!(out, "    Tensor eval_out = {{0}};")?;
-    writeln!(out, "    at_matmul(&eval_x, &w1, &eval_out, arena);")?;
-    writeln!(out, "    at_relu(&eval_out);")?;
-    writeln!(out, "    Tensor h2_tmp = {{0}};")?;
-    writeln!(out, "    at_matmul(&eval_out, &w2, &h2_tmp, arena);")?;
-    writeln!(out, "    at_softmax(&h2_tmp);")?;
-    writeln!(out, "    Tensor eval_y = {{0}};")?;
-    writeln!(out, "    eval_y.data = (float*)at_arena_alloc(arena, data.shape[0] * sizeof(float));")?;
-    writeln!(out, "    eval_y.shape = (size_t*)at_arena_alloc(arena, 2 * sizeof(size_t));")?;
-    writeln!(out, "    eval_y.shape[0] = data.shape[0];")?;
-    writeln!(out, "    eval_y.shape[1] = 1;")?;
-    writeln!(out, "    eval_y.ndim = 2;")?;
-    writeln!(out, "    for (size_t i = 0; i < data.shape[0]; i++) {{")?;
-    writeln!(out, "        eval_y.data[i] = data.data[i * 785];")?;
-    writeln!(out, "    }}")?;
-    writeln!(out, "    int correct = 0;")?;
-    writeln!(out, "    for (size_t i = 0; i < data.shape[0]; i++) {{")?;
-    writeln!(out, "        int best_class = 0;")?;
-    writeln!(out, "        float best_val = h2_tmp.data[i * 10];")?;
-    writeln!(out, "        for (size_t j = 1; j < 10; j++) {{")?;
-    writeln!(out, "            if (h2_tmp.data[i * 10 + j] > best_val) {{")?;
-    writeln!(out, "                best_val = h2_tmp.data[i * 10 + j];")?;
-    writeln!(out, "                best_class = (int)j;")?;
-    writeln!(out, "            }}")?;
-    writeln!(out, "        }}")?;
-    writeln!(out, "        if (best_class == (int)eval_y.data[i]) correct++;")?;
-    writeln!(out, "    }}")?;
-    writeln!(out, "    float accuracy = (float)correct / (float)data.shape[0] * 100.0f;")?;
-    writeln!(out, "    printf(\"Accuracy: %.2f%%\\n\", accuracy);")?;
-    writeln!(out, "    if (accuracy < 98.0f) {{")?;
-    writeln!(out, "        fprintf(stderr, \"WARNING: Accuracy %.2f%% is below 98%% target\\n\", accuracy);")?;
-    writeln!(out, "    }} else {{")?;
-    writeln!(out, "        printf(\"MEETS PRODUCTION TARGET (>=98%%)\\n\");")?;
-    writeln!(out, "    }}")?;
-    writeln!(out, "")?;
-    writeln!(out, "    printf(\"Training finished successfully.\\n\");")?;
     writeln!(out, "    at_arena_free(arena);")?;
     writeln!(out, "    return 0;")?;
     writeln!(out, "}}")?;
     
     Ok(())
+}
+
+fn emit_graph(out: &mut File, graph: &AutogradGraph) -> Result<()> {
+    let mut idx = 0;
+    while idx < graph.nodes.len() {
+        let node = &graph.nodes[idx];
+        
+        match &node.op {
+            AutogradOp::LoopStart { iter_name, start, end } => {
+                // Find matching LoopEnd
+                let mut depth = 1;
+                let mut loop_end_idx = idx + 1;
+                while loop_end_idx < graph.nodes.len() && depth > 0 {
+                    match &graph.nodes[loop_end_idx].op {
+                        AutogradOp::LoopStart { .. } => depth += 1,
+                        AutogradOp::LoopEnd => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 { break; }
+                    loop_end_idx += 1;
+                }
+                
+                // Emit loop start
+                writeln!(out, "    for (int {} = {}; {} < {}; {}++) {{", iter_name, start, iter_name, end, iter_name)?;
+                
+                // Emit loop body
+                emit_graph_range(out, graph, idx + 1, loop_end_idx)?;
+                
+                // Emit loop end
+                writeln!(out, "    }}")?;
+                
+                idx = loop_end_idx + 1;
+            }
+            AutogradOp::Call { name } if name.ends_with(".backward") => {
+                let loss_idx = node.inputs[0];
+                emit_backward_pass(out, graph, loss_idx, idx)?;
+                idx += 1;
+            }
+            AutogradOp::Call { name } if name.starts_with("opt_step.") => {
+                let model_name = name.strip_prefix("opt_step.").unwrap_or("m");
+                emit_opt_step(out, graph, model_name, idx)?;
+                idx += 1;
+            }
+            _ => {
+                emit_node(out, graph, idx, node)?;
+                idx += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn emit_graph_range(out: &mut File, graph: &AutogradGraph, start_idx: usize, end_idx: usize) -> Result<()> {
+    let mut idx = start_idx;
+    while idx < end_idx {
+        let node = &graph.nodes[idx];
+        
+        match &node.op {
+            AutogradOp::LoopStart { iter_name, start, end } => {
+                // Find matching LoopEnd
+                let mut depth = 1;
+                let mut loop_end_idx = idx + 1;
+                while loop_end_idx < end_idx && depth > 0 {
+                    match &graph.nodes[loop_end_idx].op {
+                        AutogradOp::LoopStart { .. } => depth += 1,
+                        AutogradOp::LoopEnd => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 { break; }
+                    loop_end_idx += 1;
+                }
+                
+                writeln!(out, "        for (int {} = {}; {} < {}; {}++) {{", iter_name, start, iter_name, end, iter_name)?;
+                emit_graph_range(out, graph, idx + 1, loop_end_idx)?;
+                writeln!(out, "        }}")?;
+                
+                idx = loop_end_idx + 1;
+            }
+            AutogradOp::Call { name } if name.ends_with(".backward") => {
+                let loss_idx = node.inputs[0];
+                emit_backward_pass(out, graph, loss_idx, idx)?;
+                idx += 1;
+            }
+            AutogradOp::Call { name } if name.starts_with("opt_step.") => {
+                let model_name = name.strip_prefix("opt_step.").unwrap_or("m");
+                emit_opt_step(out, graph, model_name, idx)?;
+                idx += 1;
+            }
+            _ => {
+                emit_node(out, graph, idx, node)?;
+                idx += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &AutogradNode) -> Result<()> {
+    match &node.op {
+        AutogradOp::Variable(name) => {
+            // Input/parameter - declare tensor, load or init
+            if name.starts_with("w") || name.starts_with("b") {
+                // Model parameter - allocate and init
+                writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                emit_shape_init(out, node_idx, &node.shape)?;
+                writeln!(out, "    // Init param {} with Xavier", name)?;
+                writeln!(out, "    for (int i = 0; i < t{}.shape[0] * t{}.shape[1]; i++) t{}.data[i] = ((float)rand() / RAND_MAX - 0.5f) * 0.01f;", node_idx, node_idx, node_idx)?;
+            } else {
+                // Other variable (e.g., data) - declare struct but defer data allocation if symbolic dims
+                // load_csv will allocate the actual data
+                let has_symbolic = node.shape.0.iter().any(|d| matches!(d, Dim::Symbolic(_)));
+                writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                if has_symbolic {
+                    // Defer data allocation - just set shape, load_csv will allocate
+                    writeln!(out, "    t{}.shape = (size_t*)at_arena_alloc(arena, {} * sizeof(size_t));", node_idx, node.shape.0.len())?;
+                    for (i, dim) in node.shape.0.iter().enumerate() {
+                        match dim {
+                            Dim::Fixed(n) => writeln!(out, "    t{}.shape[{}] = {};", node_idx, i, n)?,
+                            Dim::Symbolic(s) => writeln!(out, "    t{}.shape[{}] = 0; // symbolic: {}, will be set by load_csv", node_idx, i, s)?,
+                        }
+                    }
+                    writeln!(out, "    t{}.ndim = {};", node_idx, node.shape.0.len())?;
+                    writeln!(out, "    // Data will be allocated by load_csv")?;
+                } else {
+                    emit_shape_init(out, node_idx, &node.shape)?;
+                }
+            }
+        }
+        AutogradOp::Literal(val) => {
+            writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+            emit_shape_init(out, node_idx, &node.shape)?;
+            writeln!(out, "    t{}.data[0] = {}f;", node_idx, val)?;
+        }
+        AutogradOp::MatMul => {
+            if node.inputs.len() == 2 {
+                let lhs = node.inputs[0];
+                let rhs = node.inputs[1];
+                writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                emit_shape_init(out, node_idx, &node.shape)?;
+                writeln!(out, "    at_matmul(&t{}, &t{}, &t{}, arena);", lhs, rhs, node_idx)?;
+            }
+        }
+        AutogradOp::Add | AutogradOp::Sub | AutogradOp::Mul | AutogradOp::Div => {
+            if node.inputs.len() == 2 {
+                let lhs = node.inputs[0];
+                let rhs = node.inputs[1];
+                writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                emit_shape_init(out, node_idx, &node.shape)?;
+                let op = match node.op { 
+                    AutogradOp::Add => "at_add", 
+                    AutogradOp::Sub => "at_sub", 
+                    AutogradOp::Mul => "at_mul", 
+                    AutogradOp::Div => "at_div", 
+                    _ => unreachable!() 
+                };
+                writeln!(out, "    {}(&t{}, &t{}, &t{});", op, lhs, rhs, node_idx)?;
+            }
+        }
+        AutogradOp::Slice { axis, start, end } => {
+            if node.inputs.len() == 1 {
+                let input = node.inputs[0];
+                writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                emit_shape_init(out, node_idx, &node.shape)?;
+                if *axis == 0 {
+                    writeln!(out, "    // Slice axis=0 (row slice) - contiguous alias", )?;
+                    writeln!(out, "    t{}.data = t{}.data; // slice view (alias data)", node_idx, input)?;
+                } else {
+                    writeln!(out, "    // Slice axis=1 (col slice) - strided copy", )?;
+                    writeln!(out, "    at_slice_copy(&t{}, &t{}, {}, {}, {}, arena);", input, node_idx, axis, start, end)?;
+                }
+            }
+        }
+        AutogradOp::Call { name } => {
+            match name.as_str() {
+                "load_csv" => {
+                    // Don't pre-allocate data — at_load_csv allocates its own buffer
+                    // Only set shape so the tensor metadata is valid
+                    writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                    writeln!(out, "    t{}.shape = (size_t*)at_arena_alloc(arena, 2 * sizeof(size_t));", node_idx)?;
+                    writeln!(out, "    t{}.shape[0] = 0; t{}.shape[1] = 0;", node_idx, node_idx)?;
+                    writeln!(out, "    t{}.ndim = 2;", node_idx)?;
+                    writeln!(out, "    at_load_csv(\"mnist.csv\", &t{});", node_idx)?;
+                    writeln!(out, "    N_dim = t{}.shape[0]; // Number of samples", node_idx)?;
+                }
+                "relu" => {
+                    if node.inputs.len() == 1 {
+                        let input = node.inputs[0];
+                        writeln!(out, "    Tensor t{} = t{}; // relu in-place", node_idx, input)?;
+                        writeln!(out, "    at_relu(&t{});", node_idx)?;
+                    }
+                }
+                "softmax" => {
+                    if node.inputs.len() == 1 {
+                        let input = node.inputs[0];
+                        writeln!(out, "    Tensor t{} = t{}; // softmax in-place", node_idx, input)?;
+                        writeln!(out, "    at_softmax(&t{});", node_idx)?;
+                    }
+                }
+                "cross_entropy" => {
+                    if node.inputs.len() == 2 {
+                        let y_hat = node.inputs[0];
+                        let y = node.inputs[1];
+                        writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                        emit_shape_init(out, node_idx, &node.shape)?;
+                        writeln!(out, "    at_cross_entropy(&t{}, &t{}, &t{});", y_hat, y, node_idx)?;
+                        // Print loss each epoch (epoch variable should be in scope in training loop)
+                        writeln!(out, "    printf(\"Epoch %d: loss = %.6f\\n\", epoch, t{}.data[0]);", node_idx)?;
+                        writeln!(out, "    fflush(stdout);")?;
+                    }
+                }
+                "accuracy" => {
+                    if node.inputs.len() == 2 {
+                        let y_hat = node.inputs[0];
+                        let y = node.inputs[1];
+                        writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                        emit_shape_init(out, node_idx, &node.shape)?;
+                        writeln!(out, "    at_accuracy(&t{}, &t{}, &t{});", y_hat, y, node_idx)?;
+                    }
+                }
+                "tensor_lit" => {
+                    if node.inputs.len() > 0 {
+                        let first = node.inputs[0];
+                        writeln!(out, "    Tensor t{} = t{}; // tensor lit", node_idx, first)?;
+                    }
+                }
+                "literal_str" => {
+                    writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                    writeln!(out, "    t{}.data = (float*)at_arena_alloc(arena, sizeof(float));", node_idx)?;
+                    writeln!(out, "    t{}.shape = (size_t*)at_arena_alloc(arena, sizeof(size_t));", node_idx)?;
+                    writeln!(out, "    t{}.shape[0] = 1;", node_idx)?;
+                    writeln!(out, "    t{}.ndim = 1;", node_idx)?;
+                    writeln!(out, "    t{}.data[0] = 0.0f;", node_idx)?;
+                }
+                "print" => {
+                    if node.inputs.len() > 0 {
+                        let input = node.inputs[0];
+                        writeln!(out, "    at_print_tensor(&t{});", input)?;
+                    }
+                }
+                "save" => {
+                    writeln!(out, "    // save() not implemented")?;
+                }
+                "opt_step" => {
+                    // opt_step(model) — Adam update for all model params
+                    writeln!(out, "        // ========== Adam Optimizer Step ==========")?;
+                    writeln!(out, "        static int adam_step = 0;")?;
+                    writeln!(out, "        adam_step++;")?;
+                    let mut emitted = 0;
+                    for (n_idx, n) in graph.nodes.iter().enumerate() {
+                        if let AutogradOp::Variable(vname) = &n.op {
+                            if vname.starts_with("w") || vname.starts_with("b") {
+                                let total: usize = n.shape.0.iter().filter_map(|d| match d { Dim::Fixed(x) => Some(*x), _ => None }).product();
+                                writeln!(out, "        static Tensor t{}_m = {{0}};", n_idx)?;
+                                writeln!(out, "        static Tensor t{}_v = {{0}};", n_idx)?;
+                                writeln!(out, "        if (t{}_m.data == NULL) {{", n_idx)?;
+                                writeln!(out, "            t{}_m.data = (float*)at_arena_alloc(arena, {} * sizeof(float));", n_idx, total)?;
+                                writeln!(out, "            memset(t{}_m.data, 0, {} * sizeof(float));", n_idx, total)?;
+                                writeln!(out, "            t{}_m.shape = t{}.shape; t{}_m.ndim = t{}.ndim;", n_idx, n_idx, n_idx, n_idx)?;
+                                writeln!(out, "            t{}_v.data = (float*)at_arena_alloc(arena, {} * sizeof(float));", n_idx, total)?;
+                                writeln!(out, "            memset(t{}_v.data, 0, {} * sizeof(float));", n_idx, total)?;
+                                writeln!(out, "            t{}_v.shape = t{}.shape; t{}_v.ndim = t{}.ndim;", n_idx, n_idx, n_idx, n_idx)?;
+                                writeln!(out, "        }}")?;
+                                writeln!(out, "        at_adam_step(&t{}, &t{}_grad, &t{}_m, &t{}_v, adam_step, 0.001f, 0.9f, 0.999f, 1e-8f);", n_idx, n_idx, n_idx, n_idx)?;
+                                emitted += 1;
+                            }
+                        }
+                    }
+                    writeln!(out, "        // ========== End Optimizer Step ==========")?;
+                    if emitted == 0 {
+                        writeln!(out, "    // opt_step: no params found")?;
+                    }
+                }
+                _ => {
+                    writeln!(out, "    // Unknown call: {} (inputs: {:?})", name, node.inputs)?;
+                }
+            }
+        }
+        AutogradOp::ModelRef { model_name } => {
+            writeln!(out, "    // Model instance: {}", model_name)?;
+        }
+        AutogradOp::LoopStart { .. } | AutogradOp::LoopEnd => {
+            // Handled by emit_graph
+        }
+        _ => {
+            writeln!(out, "    // Unhandled op: {:?}", node.op)?;
+        }
+    }
+    Ok(())
+}
+
+fn emit_backward_pass(out: &mut File, graph: &AutogradGraph, loss_idx: usize, _backward_call_idx: usize) -> Result<()> {
+    writeln!(out, "        // ========== Reverse-mode Autograd Backward Pass ==========")?;
+    
+    // Compute reachable nodes from loss_idx by following inputs backwards
+    let mut reachable = vec![false; graph.nodes.len()];
+    let mut stack = vec![loss_idx];
+    while let Some(idx) = stack.pop() {
+        if reachable[idx] { continue; }
+        reachable[idx] = true;
+        let node = &graph.nodes[idx];
+        for &input_idx in &node.inputs {
+            stack.push(input_idx);
+        }
+    }
+    
+    // Determine which nodes have tensor allocations in forward pass (and are reachable)
+    let mut has_tensor = vec![false; graph.nodes.len()];
+    for (node_idx, node) in graph.nodes.iter().enumerate() {
+        if !reachable[node_idx] { continue; }
+        match &node.op {
+            AutogradOp::Variable(_) => has_tensor[node_idx] = true,
+            AutogradOp::Literal(_) => has_tensor[node_idx] = true,
+            AutogradOp::MatMul => has_tensor[node_idx] = true,
+            AutogradOp::Add | AutogradOp::Sub | AutogradOp::Mul | AutogradOp::Div => has_tensor[node_idx] = true,
+            AutogradOp::Call { name } => {
+                match name.as_str() {
+                    "load_csv" | "relu" | "softmax" | "cross_entropy" | "slice" | "tensor_lit" => {
+                        has_tensor[node_idx] = true;
+                    }
+                    _ => {}
+                }
+            }
+            AutogradOp::Slice { .. } => {
+                has_tensor[node_idx] = true;
+            }
+            _ => {}
+        }
+    }
+    
+    // Allocate gradient tensors for nodes that have tensors and are reachable
+    for (node_idx, node) in graph.nodes.iter().enumerate() {
+        if !has_tensor[node_idx] { continue; }
+        
+        let has_symbolic = node.shape.0.iter().any(|d| matches!(d, Dim::Symbolic(_)));
+        let total: usize = node.shape.0.iter().filter_map(|d| match d { Dim::Fixed(n) => Some(*n), _ => None }).product();
+        writeln!(out, "        Tensor t{}_grad = {{0}};", node_idx)?;
+        if !has_symbolic {
+            // Non-symbolic: allocate data and shape directly
+            writeln!(out, "        t{}_grad.data = (float*)at_arena_alloc(arena, {} * sizeof(float));", node_idx, total)?;
+            writeln!(out, "        memset(t{}_grad.data, 0, {} * sizeof(float));", node_idx, total)?;
+            writeln!(out, "        t{}_grad.shape = (size_t*)at_arena_alloc(arena, {} * sizeof(size_t));", node_idx, node.shape.0.len())?;
+            for (i, dim) in node.shape.0.iter().enumerate() {
+                match dim {
+                    Dim::Fixed(n) => writeln!(out, "        t{}_grad.shape[{}] = {};", node_idx, i, n)?,
+                    Dim::Symbolic(s) => unreachable!(),
+                }
+            }
+            writeln!(out, "        t{}_grad.ndim = {};", node_idx, node.shape.0.len())?;
+        } else {
+            // Symbolic: allocate data using N_dim (known at this point)
+            writeln!(out, "        t{}_grad.data = (float*)at_arena_alloc(arena, {} * N_dim * sizeof(float));", node_idx, total)?;
+            writeln!(out, "        memset(t{}_grad.data, 0, {} * N_dim * sizeof(float));", node_idx, total)?;
+            writeln!(out, "        t{}_grad.shape = (size_t*)at_arena_alloc(arena, {} * sizeof(size_t));", node_idx, node.shape.0.len())?;
+            for (i, dim) in node.shape.0.iter().enumerate() {
+                match dim {
+                    Dim::Fixed(n) => writeln!(out, "        t{}_grad.shape[{}] = {};", node_idx, i, n)?,
+                    Dim::Symbolic(s) => writeln!(out, "        t{}_grad.shape[{}] = {}_dim;", node_idx, i, s)?,
+                }
+            }
+            writeln!(out, "        t{}_grad.ndim = {};", node_idx, node.shape.0.len())?;
+        }
+    }
+    
+    // Set loss gradient to 1 (dL/dL = 1) - for scalar loss
+    writeln!(out, "        t{}_grad.data[0] = 1.0f; // dL/dL = 1", loss_idx)?;
+    
+    // Traverse nodes in reverse topological order (skip loop markers), ONLY reachable nodes
+    for node_idx in (0..graph.nodes.len()).rev() {
+        if !reachable[node_idx] { continue; }
+        let node = &graph.nodes[node_idx];
+        
+        match &node.op {
+            AutogradOp::MatMul => {
+                if node.inputs.len() == 2 {
+                    let lhs = node.inputs[0];
+                    let rhs = node.inputs[1];
+                    // Allocate gradients for lhs and rhs if not already allocated
+                    let lhs_shape = &graph.nodes[lhs].shape;
+                    let rhs_shape = &graph.nodes[rhs].shape;
+                    let lhs_has_symbolic = lhs_shape.0.iter().any(|d| matches!(d, Dim::Symbolic(_)));
+                    let rhs_has_symbolic = rhs_shape.0.iter().any(|d| matches!(d, Dim::Symbolic(_)));
+                    if lhs_has_symbolic {
+                        let lhs_total: usize = lhs_shape.0.iter().filter_map(|d| match d { Dim::Fixed(n) => Some(*n), _ => None }).product();
+                        writeln!(out, "        if (t{}_grad.data == NULL) {{", lhs)?;
+                        writeln!(out, "            t{}_grad.data = (float*)at_arena_alloc(arena, {} * N_dim * sizeof(float));", lhs, lhs_total)?;
+                        writeln!(out, "            memset(t{}_grad.data, 0, {} * N_dim * sizeof(float));", lhs, lhs_total)?;
+                        writeln!(out, "        }}")?;
+                    }
+                    if rhs_has_symbolic {
+                        let rhs_total: usize = rhs_shape.0.iter().filter_map(|d| match d { Dim::Fixed(n) => Some(*n), _ => None }).product();
+                        writeln!(out, "        if (t{}_grad.data == NULL) {{", rhs)?;
+                        writeln!(out, "            t{}_grad.data = (float*)at_arena_alloc(arena, {} * N_dim * sizeof(float));", rhs, rhs_total)?;
+                        writeln!(out, "            memset(t{}_grad.data, 0, {} * N_dim * sizeof(float));", rhs, rhs_total)?;
+                        writeln!(out, "        }}")?;
+                    }
+                    writeln!(out, "        // MatMul backward: t{} = t{} @ t{}", node_idx, lhs, rhs)?;
+                    writeln!(out, "        at_matmul_grad(&t{}_grad, &t{}, &t{}, &t{}_grad, &t{}_grad, arena);", node_idx, lhs, rhs, lhs, rhs)?;
+                }
+            }
+            AutogradOp::Call { name } => {
+                match name.as_str() {
+                    "relu" => {
+                        if node.inputs.len() == 1 {
+                            let input = node.inputs[0];
+                            writeln!(out, "        // ReLU backward: t{} = relu(t{})", node_idx, input)?;
+                            writeln!(out, "        at_relu_grad(&t{}_grad, &t{}, &t{}_grad);", node_idx, node_idx, input)?;
+                        }
+                    }
+                    "softmax" => {
+                        if node.inputs.len() == 1 {
+                            let input = node.inputs[0];
+                            // softmax is in-place: output = input, so node_idx == input
+                            // softmax_grad(grad_out, softmax_output, grad_in)
+                            writeln!(out, "        // Softmax backward: t{} = softmax(t{})", node_idx, input)?;
+                            writeln!(out, "        at_softmax_grad(&t{}_grad, &t{}, &t{}_grad);", node_idx, node_idx, input)?;
+                        }
+                    }
+                    "cross_entropy" => {
+                        if node.inputs.len() == 2 {
+                            let y_hat = node.inputs[0];
+                            let y = node.inputs[1];
+                            writeln!(out, "        // CrossEntropy backward: dL/dy_hat = (y_hat - y_onehot) / N")?;
+                            writeln!(out, "        at_cross_entropy_grad(&t{}, &t{}, &t{}_grad);", y_hat, y, y_hat)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            AutogradOp::Slice { axis, start, end } => {
+                if node.inputs.len() == 1 {
+                    let input = node.inputs[0];
+                    writeln!(out, "        // Slice backward: axis={}, start={}, end={}", axis, start, end)?;
+                    writeln!(out, "        at_slice_grad(&t{}_grad, &t{}, &t{}_grad, {}, {}, {});", node_idx, input, input, axis, start, end)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    
+    writeln!(out, "        // ========== End Backward Pass ==========")?;
+    Ok(())
+}
+
+fn emit_opt_step(out: &mut File, graph: &AutogradGraph, model_name: &str, _opt_step_idx: usize) -> Result<()> {
+    writeln!(out, "        // ========== Adam Optimizer Step ==========")?;
+    
+    writeln!(out, "        static int adam_step_{} = 0;", model_name)?;
+    writeln!(out, "        adam_step_{}++;", model_name)?;
+    writeln!(out, "        int t = adam_step_{};", model_name)?;
+    
+    for (node_idx, node) in graph.nodes.iter().enumerate() {
+        if let AutogradOp::Variable(name) = &node.op {
+            if name.starts_with("w") || name.starts_with("b") {
+                writeln!(out, "        static Tensor t{}_m = {{0}};", node_idx)?;
+                writeln!(out, "        static Tensor t{}_v = {{0}};", node_idx)?;
+                writeln!(out, "        if (t{}_m.data == NULL) {{", node_idx)?;
+                emit_shape_init(out, node_idx, &node.shape)?;
+                writeln!(out, "            memset(t{}_m.data, 0, t{}_m.shape[0] * t{}_m.shape[1] * sizeof(float));", node_idx, node_idx, node_idx)?;
+                writeln!(out, "            memset(t{}_v.data, 0, t{}_v.shape[0] * t{}_v.shape[1] * sizeof(float));", node_idx, node_idx, node_idx)?;
+                writeln!(out, "        }}")?;
+                writeln!(out, "        at_adam_step(&t{}, &t{}_grad, &t{}_m, &t{}_v, t, 0.001f, 0.9f, 0.999f, 1e-8f);", node_idx, node_idx, node_idx, node_idx)?;
+            }
+        }
+    }
+    
+    writeln!(out, "        // ========== End Optimizer Step ==========")?;
+    Ok(())
+}
+
+fn emit_shape_init(out: &mut File, tensor_idx: usize, shape: &Shape) -> Result<()> {
+    let dims = &shape.0;
+    if dims.is_empty() {
+        writeln!(out, "    t{}.data = (float*)at_arena_alloc(arena, sizeof(float));", tensor_idx)?;
+        writeln!(out, "    t{}.shape = (size_t*)at_arena_alloc(arena, sizeof(size_t));", tensor_idx)?;
+        writeln!(out, "    t{}.shape[0] = 1;", tensor_idx)?;
+        writeln!(out, "    t{}.ndim = 1;", tensor_idx)?;
+        return Ok(());
+    }
+    
+    // Compute total elements (product of fixed dims)
+    let mut total = 1;
+    let mut has_symbolic = false;
+    for dim in dims {
+        if let Dim::Fixed(n) = dim {
+            total *= n;
+        } else {
+            has_symbolic = true;
+        }
+    }
+    
+    // Only multiply by N_dim if there are symbolic dims
+    if has_symbolic {
+        writeln!(out, "    t{}.data = (float*)at_arena_alloc(arena, {} * N_dim * sizeof(float));", tensor_idx, total)?;
+    } else {
+        writeln!(out, "    t{}.data = (float*)at_arena_alloc(arena, {} * sizeof(float));", tensor_idx, total)?;
+    }
+    writeln!(out, "    t{}.shape = (size_t*)at_arena_alloc(arena, {} * sizeof(size_t));", tensor_idx, dims.len())?;
+    for (i, dim) in dims.iter().enumerate() {
+        match dim {
+            Dim::Fixed(n) => writeln!(out, "    t{}.shape[{}] = {};", tensor_idx, i, n)?,
+            Dim::Symbolic(s) => writeln!(out, "    t{}.shape[{}] = {}_dim; // symbolic: {}", tensor_idx, i, s, s)?,
+        }
+    }
+    writeln!(out, "    t{}.ndim = {};", tensor_idx, dims.len())?;
+    Ok(())
+}
+
+pub fn required_runtime_ops() -> Vec<&'static str> {
+    vec!["at_add", "at_sub", "at_mul", "at_div", "at_sub", "at_transpose"]
 }

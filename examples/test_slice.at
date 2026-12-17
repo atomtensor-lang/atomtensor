@@ -1,0 +1,11 @@
+model Test:
+    w: Tensor[f32, (784, 10)]
+
+    forward(x: Tensor[f32, (N, 784)]) -> Tensor[f32, (N, 10)]:
+        out = x @ w
+        return out
+
+train():
+    data = load_csv("mnist.csv")
+    x = data[:, 1:]
+    print(x)

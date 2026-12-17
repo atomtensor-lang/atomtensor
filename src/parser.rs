@@ -1,7 +1,13 @@
-use anyhow::{Result, Context, bail};
 use crate::ast::*;
 use std::iter::Peekable;
 use std::str::Chars;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+macro_rules! bail {
+    ($msg:expr) => { return Err($msg.into()) };
+    ($fmt:expr, $($arg:tt)*) => { return Err(format!($fmt, $($arg)*).into()) };
+}
 
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
@@ -290,7 +296,7 @@ pub struct Parser {
 
 impl Parser {
     pub fn parse_file(path: &str) -> Result<Vec<TopLevel>> {
-        let source = std::fs::read_to_string(path).context("read .at file")?;
+        let source = std::fs::read_to_string(path).map_err(|e| format!("read .at file: {}", e))?;
         let mut lexer = Lexer::new(&source);
         let mut tokens = Vec::new();
 

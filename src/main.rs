@@ -3,72 +3,102 @@ mod parser;
 mod typecheck;
 mod codegen;
 
-use anyhow::{Context, Result};
-use clap::Parser;
+use std::env;
+use std::process;
 
-#[derive(Parser, Debug)]
-#[command(name = "atc", version = "0.2.0", about = "AtomTensor Compiler v0.2")]
-struct Cli {
-    /// Input .at file (or use --repl for interactive mode)
-    #[arg(default_value = "")]
-    input: String,
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-    /// Emit mode: ast, c, or llvm
-    #[arg(short, long, default_value = "c")]
-    emit: String,
+fn print_usage() {
+    eprintln!("AtomTensor Compiler v0.2");
+    eprintln!("Usage: atc [OPTIONS] <input.at>");
+    eprintln!("Options:");
+    eprintln!("  -e, --emit <MODE>    Emit mode: ast, c (default: c)");
+    eprintln!("  -o, --output <FILE>  Output file path");
+    eprintln!("  --repl               Run REPL mode");
+    eprintln!("  --infer              Run inference only");
+    eprintln!("  -v, --verbose        Show verbose output");
+    eprintln!("  -h, --help           Show this help");
+}
 
-    /// Output file path
-    #[arg(short, long)]
-    output: Option<String>,
-
-    /// Run REPL mode
-    #[arg(long)]
-    repl: bool,
-
-    /// Run inference only (no training)
-    #[arg(long)]
-    infer: bool,
-
-    /// Show verbose output
-    #[arg(short, long)]
-    verbose: bool,
+fn parse_args() -> (String, String, Option<String>, bool, bool, bool) {
+    let args: Vec<String> = env::args().collect();
+    let mut input = String::new();
+    let mut emit = String::from("c");
+    let mut output = None;
+    let mut repl = false;
+    let mut infer = false;
+    let mut verbose = false;
+    
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                print_usage();
+                process::exit(0);
+            }
+            "-e" | "--emit" => {
+                i += 1;
+                if i < args.len() {
+                    emit = args[i].clone();
+                }
+            }
+            "-o" | "--output" => {
+                i += 1;
+                if i < args.len() {
+                    output = Some(args[i].clone());
+                }
+            }
+            "--repl" => repl = true,
+            "--infer" => infer = true,
+            "-v" | "--verbose" => verbose = true,
+            arg if !arg.starts_with('-') => {
+                input = arg.to_string();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    
+    (input, emit, output, repl, infer, verbose)
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let (input, emit, output, repl, _infer, verbose) = parse_args();
 
-    if cli.repl {
-        return run_repl(cli.verbose);
+    if repl {
+        return run_repl(verbose);
     }
 
-    if cli.input.is_empty() {
-        anyhow::bail!("Input file required (or use --repl)");
+    if input.is_empty() {
+        print_usage();
+        process::exit(1);
     }
 
     // 1. Parse
-    let ast = parser::Parser::parse_file(&cli.input).context("Parse failed")?;
+    let ast = parser::Parser::parse_file(&input).map_err(|e| format!("Parse failed: {}", e))?;
 
     // 2. Type-check + build autograd graphs
-    let (_env, graphs) = typecheck::typecheck_program(&ast).context("Type check failed")?;
+    let (_env, graphs) = typecheck::typecheck_program(&ast).map_err(|e| format!("Type check failed: {}", e))?;
 
     // 3. Emit
-    let output_path = cli.output.clone().unwrap_or_else(|| {
-        let default = cli.input.replace(".at", ".c");
+    let output_path = output.unwrap_or_else(|| {
+        let default = input.replace(".at", ".c");
         default
     });
 
-    match cli.emit.as_str() {
+    match emit.as_str() {
         "ast" => {
             for node in &ast {
                 println!("{:#?}", node);
             }
         }
-        "c" | "llvm" => {
-            codegen::compile_program(&graphs, &output_path).context("Codegen failed")?;
+        "c" => {
+            codegen::compile_program(&graphs, &output_path).map_err(|e| format!("Codegen failed: {}", e))?;
             println!("C source emitted to: {}", output_path);
         }
         _ => {
-            anyhow::bail!("Unknown emit target: {}", cli.emit);
+            eprintln!("Unknown emit target: {}", emit);
+            process::exit(1);
         }
     }
 

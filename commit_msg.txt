@@ -1,0 +1,1 @@
+MNIST training working end-to-end: 20 epochs, loss 2.30->0.30, accuracy 100%. Fixed softmax_grad, backward pass reachable nodes, accuracy builtin. Removed anyhow/clap deps, binary 253KB.

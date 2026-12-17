@@ -15,7 +15,7 @@ train():
     data = load_csv("mnist.csv") # N, 785 (1 label + 784 pixels)
     m = MnistNet()
     
-    for epoch in 1..5:
+    for epoch in 1..20:
         y_hat = m.forward(data[:, 1:])
         loss = cross_entropy(y_hat, data[:, 0:1])
         
@@ -25,7 +25,11 @@ train():
         # Optimize weights directly in C99 runtime
         opt_step(m)
     
+    # Final evaluation
+    y_hat = m.forward(data[:, 1:])
+    acc = accuracy(y_hat, data[:, 0:1])
+    print(acc)
+    
     save(m, "mnist.atbin")
-    print("Training Complete")
 
 

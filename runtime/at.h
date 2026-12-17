@@ -25,17 +25,23 @@ void* at_arena_alloc(Arena *a, size_t bytes);
 
 // Forward Ops
 void at_matmul(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena);
-void at_add(const Tensor *a, const Tensor *b, Tensor *out);
+void at_add(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena);
+void at_sub(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena);
+void at_mul(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena);
+void at_div(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena);
 void at_relu(Tensor *inout);
 void at_softmax(Tensor *inout);
 void at_cross_entropy(const Tensor *y_hat, const Tensor *y, Tensor *loss);
+void at_accuracy(const Tensor *y_hat, const Tensor *y, Tensor *acc);
 void at_load_csv(const char *path, Tensor *out);
+void at_slice_copy(const Tensor *src, Tensor *dst, int axis, int start, int end, Arena *arena);
 
 // Backward (Autograd) Ops
 void at_matmul_grad(const Tensor *grad_out, const Tensor *a, const Tensor *b, Tensor *grad_a, Tensor *grad_b, Arena *arena);
 void at_relu_grad(const Tensor *grad_out, const Tensor *out, Tensor *grad_in);
 void at_softmax_grad(const Tensor *grad_out, const Tensor *out, Tensor *grad_in);
 void at_cross_entropy_grad(const Tensor *y_hat, const Tensor *y, Tensor *grad_y_hat);
+void at_slice_grad(const Tensor *grad_out, const Tensor *in, Tensor *grad_in, int axis, int start, int end);
 
 // Optimizer
 void at_adam_step(Tensor *param, Tensor *grad, Tensor *m, Tensor *v, int t, float lr, float beta1, float beta2, float eps);
