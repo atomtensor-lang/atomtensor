@@ -1,196 +1,114 @@
 # Contributing to AtomTensor
 
-We ❤️ contributions! This guide will help you get started.
-
-## Quick Links
-
-- [Good First Issues](https://github.com/atomtensor/atomtensor-lang/labels/good%20first%20issue)
-- [Help Wanted](https://github.com/atomtensor/atomtensor-lang/labels/help%20wanted)
-- [Discord Community](https://discord.gg/atomtensor)
-- [Discussions](https://github.com/atomtensor/atomtensor-lang/discussions)
-
-## Ways to Contribute
-
-### 🐛 Bug Reports
-- Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.yml)
-- Include: OS, Rust version, steps to reproduce, expected vs actual
-
-### ✨ Feature Requests
-- Use the [feature request template](.github/ISSUE_TEMPLATE/feature_request.yml)
-- Explain the use case and proposed API
-
-### 📝 Documentation
-- Fix typos, clarify examples, add tutorials
-- No code changes needed — just edit `.md` files!
-
-### 🔧 Code Contributions
-
-#### Good First Issues (⭐ Easy)
-
-| Issue | Area | Est. Time |
-|-------|------|-----------|
-| Add `sigmoid` / `tanh` built-ins | Runtime + Codegen | 1-2 hrs |
-| Implement `mean` / `sum` reduction ops | Runtime + Codegen | 1-2 hrs |
-| Add `--emit=wasm` target | Codegen | 2-4 hrs |
-| Improve parser error messages | Parser | 2-3 hrs |
-| Write more `.at` examples (Iris, XOR, etc.) | Examples | 30 min |
-
-#### Medium Issues (⭐⭐)
-
-| Issue | Area | Est. Time |
-|-------|------|-----------|
-| Implement `conv2d` forward/backward | Runtime | 4-8 hrs |
-| Add `max_pool2d` / `avg_pool2d` | Runtime | 3-5 hrs |
-| Implement `layer_norm` | Runtime | 3-5 hrs |
-| Add `--optimize` flag (kernel fusion) | Codegen | 5-10 hrs |
-| Python bindings (`pip install atomtensor`) | New crate | 10-20 hrs |
-
-#### Advanced Issues (⭐⭐⭐)
-
-| Issue | Area | Est. Time |
-|-------|------|-----------|
-| SIMD intrinsics (AVX2/NEON/WASM) | Runtime | 20-40 hrs |
-| Multi-threaded matmul (OpenMP) | Runtime | 10-20 hrs |
-| INT8/FP16 quantization | Runtime + Codegen | 20-30 hrs |
-| ONNX export/import | New crate | 30-50 hrs |
-| HuggingFace model converter | New crate | 20-30 hrs |
+Thank you for contributing! This guide covers the development workflow, code style, and testing requirements.
 
 ## Development Setup
 
 ```bash
-# 1. Fork the repo on GitHub
-# 2. Clone your fork
-git clone https://github.com/YOURNAME/atomtensor-lang
-cd atomtensor-lang
+# Rust toolchain (MSRV: 1.75)
+rustup default stable
 
-# 3. Install Rust (if not installed)
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-source ~/.cargo/env
-
-# 4. Build
+# Build
 cargo build --release
 
-# 5. Run tests
-cargo test                    # Unit tests
-python bench/verify_autograd.py  # Gradient verification
+# Run tests
+cargo test --release
 
-# 6. Try the MNIST example
-python examples/generate_mnist.py
-./target/release/atc examples/mnist.at --emit=c -o examples/mnist.c
-gcc -Os -flto -s -I. examples/mnist.c runtime/at_runtime.c -o examples/mnist -lm
-cd examples && ./mnist
-```
-
-## Code Style
-
-### Rust (Compiler)
-```bash
 # Format
 cargo fmt --all
 
 # Lint
-cargo clippy -- -D warnings
-
-# Test
-cargo test
+cargo clippy --all-targets --all-features -- -D warnings
 ```
 
-### C (Runtime)
-```bash
-# Format
-clang-format -i runtime/*.c runtime/*.h
-
-# Check
-clang-tidy runtime/*.c runtime/*.h -- -I.
-```
-
-### Commit Messages
-
-Follow [Conventional Commits](https://www.conventionalcommits.org/):
+## Project Structure
 
 ```
-feat: add sigmoid activation
-fix: correct matmul gradient for non-square matrices
-docs: update deployment guide for WASM
-perf: optimize arena allocation alignment
-refactor: extract shape inference to separate module
-test: add verification for softmax gradient
-chore: update dependencies
-```
-
-## Pull Request Process
-
-1. **Create branch**: `git checkout -b feat/my-feature`
-2. **Make changes** with tests
-3. **Run full test suite**:
-   ```bash
-   cargo build --release
-   cargo test
-   python bench/verify_autograd.py
-   # If changing codegen: regenerate and test MNIST
-   ```
-4. **Update documentation** if needed
-5. **Push and open PR** against `main`
-6. **CI must pass**: Build, tests, autograd verification
-7. **Review**: Maintainers will review within 48h
-
-### PR Checklist
-
-- [ ] Code compiles (`cargo build --release`)
-- [ ] Tests pass (`cargo test`)
-- [ ] Autograd verified (`python bench/verify_autograd.py`)
-- [ ] MNIST trains if codegen changed
-- [ ] Documentation updated
-- [ ] Commit messages follow convention
-- [ ] No clippy warnings
-- [ ] Formatted (`cargo fmt`)
-
-## Architecture Overview
-
-```
-src/
-├── main.rs       # CLI, argument parsing
-├── lexer.rs      # Tokenizer (hand-rolled)
-├── parser.rs     # Recursive-descent parser
-├── typecheck.rs  # Shape inference + autograd graph
-├── codegen.rs    # C99 emitter
-└── ast.rs        # AST definitions
-
+crates/
+├── atc-ast/       # AST definitions (no deps)
+├── atc-parser/    # Lexer + Parser (dep: atc-ast)
+├── atc-typecheck/ # Typechecker + Autograd (dep: atc-ast)
+├── atc-codegen/   # C emitter (dep: atc-ast, atc-typecheck)
+└── atc/           # CLI binary (dep: all 4 crates)
 runtime/
-├── at.h          # Public C API
-└── at_runtime.c  # Implementation (~800 LOC)
+├── at.h           # C runtime header
+└── at_runtime.c   # C runtime implementation
+examples/          # .at model files
+bench/             # Autograd verification scripts
 ```
 
-### Key Invariants
+## Code Style
 
-1. **No LLVM** — Pure C99 emission
-2. **Verified autograd** — Every op tested vs PyTorch
-3. **Static shapes** — Compile-time checking
-4. **Arena allocation** — No per-tensor malloc in hot path
-5. **Minimal deps** — `anyhow`, `clap` only
+- **Rust**: Standard `rustfmt` + `clippy` (see CI)
+- **C99**: `runtime/` — no external deps, portable Windows/Linux/macOS/WASM
+- **No panics in hot paths** — use `Result` for all fallible operations
+- **Minimal dependencies** — zero runtime deps, `cc` only in `build.rs` (removed in v0.3)
 
-## Community Standards
+## Adding New Operations
 
-- **Be respectful** — We follow the [Rust Code of Conduct](https://www.rust-lang.org/policies/code-of-conduct)
-- **Welcome newcomers** — Tag issues `good first issue`
-- **Review promptly** — PRs reviewed within 48 hours
-- **Document decisions** — Update docs with code changes
+See [docs/COMPILER.md#adding-new-operations](docs/COMPILER.md#adding-new-operations) for the 7-step process:
+1. Lexer token
+2. Parser recognition
+3. Shape inference
+4. Autograd node
+5. C runtime (forward + backward)
+6. Codegen emission
+7. Verification test
 
-## Recognition
+## Testing
 
-Contributors are recognized in:
-- `CONTRIBUTORS.md` (auto-generated)
-- Release notes
-- Discord #contributors channel
+### Unit Tests
+```bash
+cargo test --release
+```
 
-## Questions?
+### Autograd Verification (Numerical)
+```bash
+cd bench
+python verify_autograd.py
+```
+Compares AtomTensor gradients vs PyTorch reference. **Max error must be ≤1e-6**.
 
-- **Discord**: Real-time help
-- **GitHub Discussions**: Design questions, ideas
-- **Issues**: Bug reports, feature requests
+### End-to-End Examples
+```bash
+# Compile
+cargo run --release -- examples/mnist.at
 
----
+# Build C
+cd examples
+gcc -Os -flto -s -I../runtime mnist.c ../runtime/at_runtime.c -o mnist.exe -lm
 
-**Thank you for contributing to AtomTensor!** 🚀
+# Train
+./mnist.exe
+# Expect: loss 2.30 → 0.30, accuracy ≥99%
+```
 
-*Together we're building the fastest, smallest, most portable ML compiler.*
+## Pull Request Checklist
+
+- [ ] `cargo fmt --all` passes
+- [ ] `cargo clippy --all-targets --all-features -- -D warnings` passes
+- [ ] `cargo test --release` passes
+- [ ] `python bench/verify_autograd.py` — all ops ≤1e-6 error
+- [ ] New ops have C runtime + codegen + verification test
+- [ ] Documentation updated (if language change)
+- [ ] Binary size check: `upx --best <binary> && ls -la <binary>.upx` — must be <100KB
+
+## Release Process
+
+1. Update version in `Cargo.toml` (workspace)
+2. `cargo build --release` — verify cold build <2.5s
+3. Run all examples end-to-end
+4. Tag: `git tag v0.x.x && git push --tags`
+5. GitHub Actions builds + publishes artifacts
+
+## Issue Reporting
+
+Include:
+- OS / Rust version (`rustc --version`)
+- Minimal `.at` file reproducing the issue
+- Expected vs actual behavior
+- `cargo build --release` output if compile error
+
+## License
+
+MIT — all contributions licensed under MIT.

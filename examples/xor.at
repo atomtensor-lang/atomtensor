@@ -1,0 +1,26 @@
+# examples/xor.at
+# XOR problem - minimal neural network test using v0.3 syntax
+model XORNet:
+    w1: Tensor[f32, (2, 4)]
+    b1: Tensor[f32, (4,)]
+    w2: Tensor[f32, (4, 1)]
+    b2: Tensor[f32, (1,)]
+
+    forward(x: Tensor[f32, (N, 2)]) -> Tensor[f32, (N, 1)]:
+        h1 = relu(x @ w1 + b1)
+        out = sigmoid(h1 @ w2 + b2)
+        return out
+
+train():
+    data = load_csv("xor.csv")
+    m = XORNet()
+    for epoch in 1..100:
+        y_hat = m.forward(data[:, 0:2])
+        loss = mse(y_hat, data[:, 2:3])
+        loss.backward()
+        opt_step(m)
+        if epoch % 20 == 0:
+            print(loss)
+    y_hat = m.forward(data[:, 0:2])
+    acc = accuracy(y_hat, data[:, 2:3])
+    print(acc)

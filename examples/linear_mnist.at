@@ -1,0 +1,33 @@
+# linear_mnist.at - Logistic regression on MNIST using v0.3 syntax
+
+model LinearMnist:
+    w: Tensor[f32, (784, 10)]
+    b: Tensor[f32, (10,)]
+
+    forward(x: Tensor[f32, (N, 784)]) -> Tensor[f32, (N, 10)]:
+        out = softmax(x @ w + b)
+        return out
+
+train():
+    data = load_csv("mnist.csv")
+    m = LinearMnist()
+    
+    for epoch in 1..20:
+        y_hat = m.forward(data[:, 1:])
+        loss = cross_entropy(y_hat, data[:, 0:1])
+        
+        loss.backward()
+        opt_step(m)
+        
+        if epoch % 5 == 0:
+            print(loss)
+    
+    # Final evaluation with comparison operators
+    y_hat = m.forward(data[:, 1:])
+    acc = accuracy(y_hat, data[:, 0:1])
+    print(acc)
+    
+    # Test modulo and logical operators
+    indices = range(0, 10)
+    even_mask = (indices % 2) == 0
+    print(even_mask)

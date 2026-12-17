@@ -1,22 +1,25 @@
-[package]
-name = "atc"
+[workspace]
+members = [
+    "crates/atc-ast",
+    "crates/atc-parser", 
+    "crates/atc-typecheck",
+    "crates/atc-codegen",
+    "crates/atc"
+]
+resolver = "2"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 
-[dependencies]
-# No external dependencies for minimal binary size
-
-[build-dependencies]
-cc = "1.0"
-
-[[bin]]
-name = "atc"
-path = "src/main.rs"
+[workspace.dependencies]
+# No external deps — kept minimal for binary size
 
 [profile.release]
-lto = "fat"
-codegen-units = 1
-opt-level = "z"
+lto = "thin"
+codegen-units = 4
+opt-level = 3
 strip = true
 panic = "abort"
 debug = false

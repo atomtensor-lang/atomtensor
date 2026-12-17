@@ -1,0 +1,14 @@
+[package]
+name = "atc"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "atc"
+path = "src/main.rs"
+
+[dependencies]
+atc-ast = { path = "../atc-ast" }
+atc-parser = { path = "../atc-parser" }
+atc-typecheck = { path = "../atc-typecheck" }
+atc-codegen = { path = "../atc-codegen" }

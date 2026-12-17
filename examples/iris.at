@@ -1,0 +1,37 @@
+# iris classification example using v0.3 syntax
+
+model IrisNet:
+    w1: Tensor[f32, (4, 8)]
+    b1: Tensor[f32, (8,)]
+    w2: Tensor[f32, (8, 3)]
+    b2: Tensor[f32, (3,)]
+
+    forward(x: Tensor[f32, (N, 4)]) -> Tensor[f32, (N, 3)]:
+        h1 = relu(x @ w1 + b1)
+        out = softmax(h1 @ w2 + b2)
+        return out
+
+train():
+    # Iris dataset: 4 features + 1 label, 150 samples
+    data = load_csv("iris.csv")
+    m = IrisNet()
+    
+    for epoch in 1..50:
+        y_hat = m.forward(data[:, 0:4])
+        loss = cross_entropy(y_hat, data[:, 4:5])
+        loss.backward()
+        opt_step(m)
+        
+        if epoch % 10 == 0:
+            print(loss)
+    
+    # Final evaluation
+    y_hat = m.forward(data[:, 0:4])
+    print(y_hat)
+    print(data[:, 4:5])
+    
+    # Test comparison and logical operators
+    pred = argmax(y_hat, 1)
+    correct = (pred == data[:, 4:5])
+    acc = sum(correct) / 150.0
+    print(acc)

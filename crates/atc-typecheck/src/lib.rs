@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use crate::ast::{Stmt, Expr, DType, Shape, Dim, ModelDef, BinOp, UnaryOp, TopLevel, Slice, Field};
+use atc_ast::{Stmt, Expr, DType, Shape, Dim, ModelDef, BinOp, UnaryOp, TopLevel, Slice, Field};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -91,6 +91,15 @@ pub enum AutogradOp {
     Sub,
     Mul,
     Div,
+    Mod,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    Eq,
+    Ne,
+    And,
+    Or,
     Transpose,
     Literal(f64),
     Variable(String),
@@ -265,7 +274,16 @@ fn unify_shape_binop(op: &BinOp, a: &Shape, b: &Shape) -> Result<Shape> {
             if k1 != k2 { bail!("matmul shape mismatch: {:?} vs {:?}", k1, k2); }
             Ok(Shape(vec![m, n]))
         }
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
+            // All element-wise ops preserve shape
+            if a == b { Ok(a.clone()) } else { bail!("broadcast not yet supported: {:?} vs {:?}", a, b) }
+        }
+        BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge | BinOp::Eq | BinOp::Ne => {
+            // Comparison ops return scalar (reduction)
+            Ok(Shape(vec![Dim::Fixed(1)]))
+        }
+        BinOp::And | BinOp::Or => {
+            // Logical ops preserve shape
             if a == b { Ok(a.clone()) } else { bail!("broadcast not yet supported: {:?} vs {:?}", a, b) }
         }
     }
@@ -391,7 +409,22 @@ fn build_expr(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
         Expr::BinaryOp { left, op, right } => {
             let l = build_expr(env, nodes, var_map, loss_node, left)?;
             let r = build_expr(env, nodes, var_map, loss_node, right)?;
-            let op = match op { BinOp::MatMul => AutogradOp::MatMul, BinOp::Add => AutogradOp::Add, BinOp::Sub => AutogradOp::Sub, BinOp::Mul => AutogradOp::Mul, BinOp::Div => AutogradOp::Div };
+            let op = match op {
+                BinOp::MatMul => AutogradOp::MatMul,
+                BinOp::Add => AutogradOp::Add,
+                BinOp::Sub => AutogradOp::Sub,
+                BinOp::Mul => AutogradOp::Mul,
+                BinOp::Div => AutogradOp::Div,
+                BinOp::Mod => AutogradOp::Mod,
+                BinOp::Lt => AutogradOp::Lt,
+                BinOp::Gt => AutogradOp::Gt,
+                BinOp::Le => AutogradOp::Le,
+                BinOp::Ge => AutogradOp::Ge,
+                BinOp::Eq => AutogradOp::Eq,
+                BinOp::Ne => AutogradOp::Ne,
+                BinOp::And => AutogradOp::And,
+                BinOp::Or => AutogradOp::Or,
+            };
             let shape = unify_shape_autograd(&op, &nodes[l].shape, &nodes[r].shape)?;
             let dtype = nodes[l].dtype.clone();
             let idx = nodes.len();

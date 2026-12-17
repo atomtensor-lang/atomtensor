@@ -106,6 +106,125 @@ void at_div(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
     }
 }
 
+// ========== NEW OPERATORS (v0.3) ==========
+
+void at_mod(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
+    size_t total = 1;
+    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
+    
+    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+    out->shape = a->shape;
+    out->ndim = a->ndim;
+    
+    for(size_t i = 0; i < total; i++) {
+        out->data[i] = fmodf(a->data[i], b->data[i]);
+    }
+}
+
+void at_lt(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
+    size_t total = 1;
+    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
+    
+    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+    out->shape = a->shape;
+    out->ndim = a->ndim;
+    
+    for(size_t i = 0; i < total; i++) {
+        out->data[i] = (a->data[i] < b->data[i]) ? 1.0f : 0.0f;
+    }
+}
+
+void at_gt(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
+    size_t total = 1;
+    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
+    
+    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+    out->shape = a->shape;
+    out->ndim = a->ndim;
+    
+    for(size_t i = 0; i < total; i++) {
+        out->data[i] = (a->data[i] > b->data[i]) ? 1.0f : 0.0f;
+    }
+}
+
+void at_le(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
+    size_t total = 1;
+    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
+    
+    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+    out->shape = a->shape;
+    out->ndim = a->ndim;
+    
+    for(size_t i = 0; i < total; i++) {
+        out->data[i] = (a->data[i] <= b->data[i]) ? 1.0f : 0.0f;
+    }
+}
+
+void at_ge(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
+    size_t total = 1;
+    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
+    
+    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+    out->shape = a->shape;
+    out->ndim = a->ndim;
+    
+    for(size_t i = 0; i < total; i++) {
+        out->data[i] = (a->data[i] >= b->data[i]) ? 1.0f : 0.0f;
+    }
+}
+
+void at_eq(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
+    size_t total = 1;
+    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
+    
+    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+    out->shape = a->shape;
+    out->ndim = a->ndim;
+    
+    for(size_t i = 0; i < total; i++) {
+        out->data[i] = (a->data[i] == b->data[i]) ? 1.0f : 0.0f;
+    }
+}
+
+void at_ne(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
+    size_t total = 1;
+    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
+    
+    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+    out->shape = a->shape;
+    out->ndim = a->ndim;
+    
+    for(size_t i = 0; i < total; i++) {
+        out->data[i] = (a->data[i] != b->data[i]) ? 1.0f : 0.0f;
+    }
+}
+
+void at_and(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
+    size_t total = 1;
+    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
+    
+    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+    out->shape = a->shape;
+    out->ndim = a->ndim;
+    
+    for(size_t i = 0; i < total; i++) {
+        out->data[i] = (a->data[i] != 0.0f && b->data[i] != 0.0f) ? 1.0f : 0.0f;
+    }
+}
+
+void at_or(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
+    size_t total = 1;
+    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
+    
+    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+    out->shape = a->shape;
+    out->ndim = a->ndim;
+    
+    for(size_t i = 0; i < total; i++) {
+        out->data[i] = (a->data[i] != 0.0f || b->data[i] != 0.0f) ? 1.0f : 0.0f;
+    }
+}
+
 void at_relu(Tensor *inout) {
     size_t total = 1;
     for(int i = 0; i < inout->ndim; i++) total *= inout->shape[i];

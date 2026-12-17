@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::Write;
-use crate::typecheck::{AutogradGraph, AutogradOp, AutogradNode};
-use crate::ast::{Shape, Dim};
+use atc_typecheck::{AutogradGraph, AutogradOp, AutogradNode};
+use atc_ast::{Shape, Dim};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -174,7 +174,7 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                 writeln!(out, "    at_matmul(&t{}, &t{}, &t{}, arena);", lhs, rhs, node_idx)?;
             }
         }
-        AutogradOp::Add | AutogradOp::Sub | AutogradOp::Mul | AutogradOp::Div => {
+        AutogradOp::Add | AutogradOp::Sub | AutogradOp::Mul | AutogradOp::Div | AutogradOp::Mod => {
             if node.inputs.len() == 2 {
                 let lhs = node.inputs[0];
                 let rhs = node.inputs[1];
@@ -184,7 +184,40 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                     AutogradOp::Add => "at_add", 
                     AutogradOp::Sub => "at_sub", 
                     AutogradOp::Mul => "at_mul", 
-                    AutogradOp::Div => "at_div", 
+                    AutogradOp::Div => "at_div",
+                    AutogradOp::Mod => "at_mod",
+                    _ => unreachable!() 
+                };
+                writeln!(out, "    {}(&t{}, &t{}, &t{});", op, lhs, rhs, node_idx)?;
+            }
+        }
+        AutogradOp::Lt | AutogradOp::Gt | AutogradOp::Le | AutogradOp::Ge | AutogradOp::Eq | AutogradOp::Ne => {
+            if node.inputs.len() == 2 {
+                let lhs = node.inputs[0];
+                let rhs = node.inputs[1];
+                writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                emit_shape_init(out, node_idx, &node.shape)?;
+                let op = match node.op { 
+                    AutogradOp::Lt => "at_lt",
+                    AutogradOp::Gt => "at_gt",
+                    AutogradOp::Le => "at_le",
+                    AutogradOp::Ge => "at_ge",
+                    AutogradOp::Eq => "at_eq",
+                    AutogradOp::Ne => "at_ne",
+                    _ => unreachable!() 
+                };
+                writeln!(out, "    {}(&t{}, &t{}, &t{});", op, lhs, rhs, node_idx)?;
+            }
+        }
+        AutogradOp::And | AutogradOp::Or => {
+            if node.inputs.len() == 2 {
+                let lhs = node.inputs[0];
+                let rhs = node.inputs[1];
+                writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                emit_shape_init(out, node_idx, &node.shape)?;
+                let op = match node.op { 
+                    AutogradOp::And => "at_and",
+                    AutogradOp::Or => "at_or",
                     _ => unreachable!() 
                 };
                 writeln!(out, "    {}(&t{}, &t{}, &t{});", op, lhs, rhs, node_idx)?;

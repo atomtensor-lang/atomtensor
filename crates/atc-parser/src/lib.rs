@@ -1,4 +1,4 @@
-use crate::ast::*;
+use atc_ast::*;
 use std::iter::Peekable;
 use std::str::Chars;
 
@@ -16,13 +16,15 @@ enum Token {
     String(String),
     // Keywords
     Model, Train, Infer, Forward, Backward, Tensor, F32, F16, I32,
-    Return, For, In, LoadCsv, Relu, Softmax, CrossEntropy,
+    Return, For, In, If, LoadCsv, Relu, Softmax, CrossEntropy,
     Adam, Sgd, Save, Load, Print, OptStep, Mse,
     // Symbols
     Colon, Arrow, Comma, Dot, DotDot, At, Plus, Minus, Star, Slash,
     LParen, RParen, LBracket, RBracket, LBrace, RBrace,
     LBracket2, RBracket2,
     Eq, Newline, Indent, Dedent, Eof,
+    // New operators for v0.3
+    Modulo, Lt, Gt, Le, Ge, EqEq, Neq, And, Or, Else,
 }
 
 struct Lexer<'a> {
@@ -104,6 +106,55 @@ impl<'a> Lexer<'a> {
             }
             '*' => Ok(Token::Star),
             '/' => Ok(Token::Slash),
+            '%' => Ok(Token::Modulo),
+            '<' => {
+                if self.chars.peek() == Some(&'=') {
+                    self.chars.next();
+                    Ok(Token::Le)
+                } else {
+                    Ok(Token::Lt)
+                }
+            }
+            '>' => {
+                if self.chars.peek() == Some(&'=') {
+                    self.chars.next();
+                    Ok(Token::Ge)
+                } else {
+                    Ok(Token::Gt)
+                }
+            }
+            '=' => {
+                if self.chars.peek() == Some(&'=') {
+                    self.chars.next();
+                    Ok(Token::EqEq)
+                } else {
+                    Ok(Token::Eq)
+                }
+            }
+            '!' => {
+                if self.chars.peek() == Some(&'=') {
+                    self.chars.next();
+                    Ok(Token::Neq)
+                } else {
+                    bail!("unexpected character: '!' at {}:{}", self.line, self.col)
+                }
+            }
+            '&' => {
+                if self.chars.peek() == Some(&'&') {
+                    self.chars.next();
+                    Ok(Token::And)
+                } else {
+                    bail!("unexpected character: '&' at {}:{}", self.line, self.col)
+                }
+            }
+            '|' => {
+                if self.chars.peek() == Some(&'|') {
+                    self.chars.next();
+                    Ok(Token::Or)
+                } else {
+                    bail!("unexpected character: '|' at {}:{}", self.line, self.col)
+                }
+            }
             '(' => Ok(Token::LParen),
             ')' => Ok(Token::RParen),
             '[' => {
@@ -124,7 +175,6 @@ impl<'a> Lexer<'a> {
             }
             '{' => Ok(Token::LBrace),
             '}' => Ok(Token::RBrace),
-            '=' => Ok(Token::Eq),
             '#' => {
                 while let Some(&c) = self.chars.peek() {
                     if c == '\n' { break; }
@@ -272,6 +322,7 @@ impl<'a> Lexer<'a> {
             "return" => Token::Return,
             "for" => Token::For,
             "in" => Token::In,
+            "if" => Token::If,
             "load_csv" => Token::LoadCsv,
             "relu" => Token::Relu,
             "softmax" => Token::Softmax,
@@ -283,6 +334,7 @@ impl<'a> Lexer<'a> {
             "print" => Token::Print,
             "opt_step" => Token::OptStep,
             "mse" => Token::Mse,
+            "else" => Token::Else,
             _ => Token::Ident(s),
         };
         Ok(token)
@@ -456,6 +508,10 @@ impl Parser {
                 dims.push(self.parse_dim()?);
                 if matches!(self.current(), Token::Comma) {
                     self.advance();
+                    // Allow trailing comma: if next is RParen, break
+                    if matches!(self.current(), Token::RParen) {
+                        break;
+                    }
                 } else {
                     break;
                 }
@@ -543,6 +599,27 @@ impl Parser {
                 self.expect(Token::Dedent)?;
                 Ok(Stmt::For { var: var.to_string(), start, end, body })
             }
+            Token::If => {
+                self.advance();
+                let cond = self.parse_expr()?;
+                self.expect(Token::Colon)?;
+                self.expect(Token::Newline)?;
+                self.expect(Token::Indent)?;
+                let then_body = self.parse_block()?;
+                self.expect(Token::Dedent)?;
+                let else_body = if matches!(self.current(), Token::Else) {
+                    self.advance();
+                    self.expect(Token::Colon)?;
+                    self.expect(Token::Newline)?;
+                    self.expect(Token::Indent)?;
+                    let body = self.parse_block()?;
+                    self.expect(Token::Dedent)?;
+                    body
+                } else {
+                    Vec::new()
+                };
+                Ok(Stmt::If { cond, then_body, else_body })
+            }
             _ => {
                 let expr = self.parse_expr()?;
                 self.expect(Token::Newline)?;
@@ -587,15 +664,33 @@ impl Parser {
 
     fn current_binary_op_prec(&self) -> Option<(BinOp, u8)> {
         match self.current() {
-            Token::At => Some((BinOp::MatMul, 3)),
-            Token::Star | Token::Slash => {
-                let op = if matches!(self.current(), Token::Star) { BinOp::Mul } else { BinOp::Div };
-                Some((op, 2))
+            Token::At => Some((BinOp::MatMul, 5)),
+            Token::Star | Token::Slash | Token::Modulo => {
+                let op = if matches!(self.current(), Token::Star) { BinOp::Mul }
+                    else if matches!(self.current(), Token::Slash) { BinOp::Div }
+                    else { BinOp::Mod };
+                Some((op, 4))
             }
             Token::Plus | Token::Minus => {
                 let op = if matches!(self.current(), Token::Plus) { BinOp::Add } else { BinOp::Sub };
+                Some((op, 3))
+            }
+            Token::Lt | Token::Gt | Token::Le | Token::Ge => {
+                let op = match self.current() {
+                    Token::Lt => BinOp::Lt,
+                    Token::Gt => BinOp::Gt,
+                    Token::Le => BinOp::Le,
+                    Token::Ge => BinOp::Ge,
+                    _ => unreachable!(),
+                };
+                Some((op, 2))
+            }
+            Token::EqEq | Token::Neq => {
+                let op = if matches!(self.current(), Token::EqEq) { BinOp::Eq } else { BinOp::Ne };
                 Some((op, 1))
             }
+            Token::And => Some((BinOp::And, 0)),
+            Token::Or => Some((BinOp::Or, 0)),
             _ => None,
         }
     }

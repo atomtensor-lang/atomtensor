@@ -54,7 +54,7 @@ pub enum Expr {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum BinOp { MatMul, Add, Sub, Mul, Div }
+pub enum BinOp { MatMul, Add, Sub, Mul, Div, Mod, Lt, Gt, Le, Ge, Eq, Ne, And, Or }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UnaryOp { Neg, Not }
