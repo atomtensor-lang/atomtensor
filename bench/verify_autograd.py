@@ -26,8 +26,8 @@ def main():
         return 1
     
     # Run the test
-    run_cmd = ["./autograd_verify.exe"]
-    result = subprocess.run(run_cmd, cwd=os.path.dirname(__file__), capture_output=True, text=True)
+    run_cmd = ["autograd_verify.exe"]
+    result = subprocess.run(run_cmd, cwd=os.path.dirname(__file__), capture_output=True, text=True, shell=True)
     
     print(result.stdout)
     if result.stderr:
