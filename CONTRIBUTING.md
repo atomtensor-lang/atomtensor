@@ -72,15 +72,15 @@ Compares AtomTensor gradients vs PyTorch reference. **Max error must be ≤1e-6*
 ### End-to-End Examples
 ```bash
 # Compile
-cargo run --release -- examples/mnist.at
+cargo run --release -- examples/xor.at
 
 # Build C
 cd examples
-gcc -Os -flto -s -I../runtime mnist.c ../runtime/at_runtime.c -o mnist.exe -lm
+gcc -Os -flto -s -I../runtime xor.c ../runtime/at_runtime.c -o xor.exe -lm
 
 # Train
-./mnist.exe
-# Expect: loss 2.30 → 0.30, accuracy ≥99%
+./xor.exe
+# Expect: loss 0.69 → 0.60, accuracy 100%
 ```
 
 ## Pull Request Checklist

@@ -77,10 +77,10 @@ fn main() -> Result<()> {
     }
 
     // 1. Parse
-    let ast = parser::Parser::parse_file(&input).map_err(|e| format!("Parse failed: {}", e))?;
+    let ast = Parser::parse_file(&input).map_err(|e| format!("Parse failed: {}", e))?;
 
     // 2. Type-check + build autograd graphs
-    let (_env, graphs) = typecheck::typecheck_program(&ast).map_err(|e| format!("Type check failed: {}", e))?;
+    let (_env, graphs) = typecheck_program(&ast).map_err(|e| format!("Type check failed: {}", e))?;
 
     // 3. Emit
     let output_path = output.unwrap_or_else(|| {
@@ -95,7 +95,7 @@ fn main() -> Result<()> {
             }
         }
         "c" => {
-            codegen::compile_program(&graphs, &output_path).map_err(|e| format!("Codegen failed: {}", e))?;
+            compile_program(&graphs, &output_path).map_err(|e| format!("Codegen failed: {}", e))?;
             println!("C source emitted to: {}", output_path);
         }
         _ => {
@@ -189,7 +189,7 @@ fn execute_buffer(source: &str, verbose: bool) -> Result<()> {
     fs::write(temp_at, source)?;
     
     // Parse
-    let ast = match parser::Parser::parse_file(temp_at) {
+    let ast = match Parser::parse_file(temp_at) {
         Ok(ast) => ast,
         Err(e) => {
             eprintln!("Parse error: {}", e);
@@ -198,7 +198,7 @@ fn execute_buffer(source: &str, verbose: bool) -> Result<()> {
     };
     
     // Type-check
-    let (_env, graphs) = match typecheck::typecheck_program(&ast) {
+    let (_env, graphs) = match typecheck_program(&ast) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("Type error: {}", e);
@@ -208,7 +208,7 @@ fn execute_buffer(source: &str, verbose: bool) -> Result<()> {
     
     // Emit C
     let temp_c = "repl_temp.c";
-    codegen::compile_program(&graphs, temp_c)?;
+    compile_program(&graphs, temp_c)?;
     
     // Compile with GCC
     let output_exe = if cfg!(windows) { "repl_temp.exe" } else { "repl_temp" };

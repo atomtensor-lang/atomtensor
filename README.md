@@ -1,4 +1,4 @@
-# AtomTensor v0.3
+# AtomTensor v0.4
 
 [![Rust](https://img.shields.io/badge/rust-1.75%2B-orange.svg)](https://www.rust-lang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -22,21 +22,23 @@
 
 ---
 
-## ✨ Features
+## ✨ Features (v0.4)
 
-- **Static shapes** — `Tensor[f32, (N, 784)]` with symbolic dimensions
+- **Static shapes** — `Tensor[f32, (N, 784)]` with symbolic dimensions resolved at runtime
 - **Typed language** — `model`/`train`/`infer` blocks, `if`/`else`, `for` loops
 - **Operators** — `@` (matmul), `+ - * / %`, comparisons `< > <= >= == !=`, logical `&& ||`
 - **Reverse-mode autograd** — pre-allocated gradients, reachability analysis from loss
 - **Adam optimizer** — built-in `opt_step(model)`
 - **C99 runtime** — portable Windows/Linux/macOS/WASM, arena allocator
+- **Model checkpoints** — `save`/`load` for training resumption
+- **Module system** — `import "file.at"` for model reuse
 - **Binary size** — **<100KB UPX** (2.6MB raw LTO)
 - **Compile time** — **~2.2s cold**, **~0.3s incremental**
 - **Zero runtime deps** — pure C99 + libc
 
 ---
 
-## 📊 Real Benchmarks (v0.3.0)
+## 📊 Real Benchmarks (v0.4.0)
 
 ### Training Results
 
@@ -105,15 +107,15 @@ python verify_autograd.py
 │ (hand-rolled)│    │(recursive   │    │ + Autograd Graph│    │ (C99 emitter)│
 │  ~400 LOC   │    │ descent)    │    │  ~800 LOC       │    │  ~600 LOC   │
 └─────────────┘    └─────────────┘    └──────────────────┘    └─────────────┘
-                                                          │
-                                                          ▼
-                                                ┌──────────────────┐
-                                                │   GCC / Clang    │
-                                                │  -Os -flto -s    │
-                                                └──────────────────┘
-                                                          │
-                                                          ▼
-                                                  Native Binary / WASM
+                                                           │
+                                                           ▼
+                                                 ┌──────────────────┐
+                                                 │   GCC / Clang    │
+                                                 │  -Os -flto -s    │
+                                                 └──────────────────┘
+                                                           │
+                                                           ▼
+                                                   Native Binary / WASM
 ```
 
 **Architecture**: 5-crate workspace (`atc-ast`, `atc-parser`, `atc-typecheck`, `atc-codegen`, `atc`) enables parallel compilation.
@@ -218,6 +220,8 @@ infer():
 | **Unary** | `-` (neg), `!` (not) |
 | **Control Flow** | `if`/`else`, `for` loops |
 | **Built-ins** | `relu`, `sigmoid`, `tanh`, `softmax`, `cross_entropy`, `mse`, `load_csv`, `print`, `opt_step` |
+| **Checkpoint** | `save(model, "checkpoint.bin")`, `load(model, "checkpoint.bin")` |
+| **Modules** | `import "model.at"` |
 
 ---
 
@@ -235,7 +239,7 @@ infer():
 
 ## 🗺️ Roadmap
 
-### ✅ v0.3 — **RELEASED** (Current)
+### ✅ v0.4 — **RELEASED** (Current)
 
 - [x] **Workspace crate split** — 5 crates, parallel compilation (~2.2s cold)
 - [x] **Functional REPL** — parse→typecheck→emit→compile→run loop
@@ -243,23 +247,23 @@ infer():
 - [x] **Binary <100KB UPX** — stripped LTO + UPX compression
 - [x] **Examples** — xor (100%), iris (~97%), linear_mnist (~92%)
 - [x] **Autograd verification** — ≤1e-6 error vs PyTorch
+- [x] **Dynamic batch shapes** — `N` resolved from input data at runtime
+- [x] **Model checkpoints** — `save`/`load` for training resumption
+- [x] **Module system** — `import "file.at"` for model reuse
 - [x] **Documentation** — 5 comprehensive guides
 
-### 🔄 v0.4 — **Next Release** (Planned)
+### 🔄 v0.5 — **Next Release** (Planned)
 
 | Feature | Status | Effort |
 |---------|--------|--------|
-| Dynamic shapes & batch support | 📋 Design | Medium |
 | GPU backend (CUDA via C runtime) | 📋 Design | Large |
-| Model checkpoint save/load | 📋 Design | Small |
-| `import` module system | 📋 Design | Medium |
 | Benchmark suite vs PyTorch/TinyGrad | 📋 Design | Medium |
-| SIMD intrinsics in runtime | 🔬 Research | Large |
+| SIMD intrinsics in runtime (AVX2/NEON) | 🔬 Research | Large |
+| Quantization (INT8/FP16) | 📋 Design | Medium |
+| ONNX export | 📋 Design | Medium |
 
-### 🌟 v0.5+ — **Future Vision**
+### 🌟 v0.6+ — **Future Vision**
 
-- **ONNX export** — interop with ONNX Runtime
-- **Quantization** — INT8/FP16 inference
 - **Distributed training** — multi-node via MPI
 - **Language server (LSP)** — VS Code integration
 - **Package manager** — `atc add <model>` from registry
@@ -278,6 +282,7 @@ We welcome contributors! AtomTensor is intentionally small (~3K LOC) to make it 
 - [ ] Improve REPL: history, tab completion
 - [ ] Add `wasm-opt` step to CI for smaller WASM
 - [ ] Document one operator end-to-end (see [COMPILER.md](docs/COMPILER.md#adding-new-operations))
+- [ ] GPU kernel stubs in C runtime
 
 ### Development Workflow
 
