@@ -12,6 +12,7 @@ pub fn compile_program(graphs: &[AutogradGraph], output: &str) -> Result<()> {
     writeln!(out, "#include <stdio.h>")?;
     writeln!(out, "#include <stdlib.h>")?;
     writeln!(out, "#include <string.h>\n")?;
+    writeln!(out, "#include <math.h>\n")?;
     
     writeln!(out, "int main() {{")?;
     writeln!(out, "    at_simd_init(); // Detect SIMD (AVX2/NEON) at startup")?;
@@ -57,6 +58,8 @@ fn emit_graph(out: &mut File, graph: &AutogradGraph) -> Result<()> {
                 
                 // Emit loop start
                 writeln!(out, "    for (int {} = {}; {} < {}; {}++) {{", iter_name, start, iter_name, end, iter_name)?;
+                // Assign loop variable tensor each iteration (Variable node is idx-1)
+                writeln!(out, "    t{}.data[0] = (float){};", idx - 1, iter_name)?;
                 
                 // Emit loop body
                 emit_graph_range(out, graph, idx + 1, loop_end_idx)?;
@@ -65,6 +68,32 @@ fn emit_graph(out: &mut File, graph: &AutogradGraph) -> Result<()> {
                 writeln!(out, "    }}")?;
                 
                 idx = loop_end_idx + 1;
+            }
+            AutogradOp::CondStart { cond_idx } => {
+                // Find matching ElseStart/CondEnd respecting nesting depth.
+                let mut depth = 1;
+                let mut else_idx: Option<usize> = None;
+                let mut cond_end_idx = idx + 1;
+                while cond_end_idx < graph.nodes.len() && depth > 0 {
+                    match &graph.nodes[cond_end_idx].op {
+                        AutogradOp::CondStart { .. } => depth += 1,
+                        AutogradOp::ElseStart if depth == 1 => else_idx = Some(cond_end_idx),
+                        AutogradOp::CondEnd => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 { break; }
+                    cond_end_idx += 1;
+                }
+                writeln!(out, "    if (t{}.data[0] != 0.0f) {{", cond_idx)?;
+                if let Some(e) = else_idx {
+                    emit_graph_range(out, graph, idx + 1, e)?;
+                    writeln!(out, "    }} else {{")?;
+                    emit_graph_range(out, graph, e + 1, cond_end_idx)?;
+                } else {
+                    emit_graph_range(out, graph, idx + 1, cond_end_idx)?;
+                }
+                writeln!(out, "    }}")?;
+                idx = cond_end_idx + 1;
             }
             AutogradOp::Call { name } if name.ends_with(".backward") => {
                 let loss_idx = node.inputs[0];
@@ -106,10 +135,37 @@ fn emit_graph_range(out: &mut File, graph: &AutogradGraph, start_idx: usize, end
                 }
                 
                 writeln!(out, "        for (int {} = {}; {} < {}; {}++) {{", iter_name, start, iter_name, end, iter_name)?;
+                writeln!(out, "        t{}.data[0] = (float){};", idx - 1, iter_name)?;
                 emit_graph_range(out, graph, idx + 1, loop_end_idx)?;
                 writeln!(out, "        }}")?;
                 
                 idx = loop_end_idx + 1;
+            }
+            AutogradOp::CondStart { cond_idx } => {
+                // Find matching ElseStart/CondEnd respecting nesting depth.
+                let mut depth = 1;
+                let mut else_idx: Option<usize> = None;
+                let mut cond_end_idx = idx + 1;
+                while cond_end_idx < end_idx && depth > 0 {
+                    match &graph.nodes[cond_end_idx].op {
+                        AutogradOp::CondStart { .. } => depth += 1,
+                        AutogradOp::ElseStart if depth == 1 => else_idx = Some(cond_end_idx),
+                        AutogradOp::CondEnd => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 { break; }
+                    cond_end_idx += 1;
+                }
+                writeln!(out, "        if (t{}.data[0] != 0.0f) {{", cond_idx)?;
+                if let Some(e) = else_idx {
+                    emit_graph_range(out, graph, idx + 1, e)?;
+                    writeln!(out, "        }} else {{")?;
+                    emit_graph_range(out, graph, e + 1, cond_end_idx)?;
+                } else {
+                    emit_graph_range(out, graph, idx + 1, cond_end_idx)?;
+                }
+                writeln!(out, "        }}")?;
+                idx = cond_end_idx + 1;
             }
             AutogradOp::Call { name } if name.ends_with(".backward") => {
                 let loss_idx = node.inputs[0];
@@ -138,8 +194,14 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                 // Model parameter - allocate and init
                 writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
                 emit_shape_init(out, node_idx, &node.shape)?;
-                writeln!(out, "    // Init param {} with Xavier", name)?;
-                writeln!(out, "    for (int i = 0; i < t{}.shape[0] * t{}.shape[1]; i++) t{}.data[i] = ((float)rand() / RAND_MAX - 0.5f) * 0.01f;", node_idx, node_idx, node_idx)?;
+                writeln!(out, "    // Init param {} with Glorot/Xavier uniform (1D bias / 2D weight)", name)?;
+                writeln!(out, "    {{")?;
+                writeln!(out, "        size_t t{}_numel = 1, t{}_fan_in = 1, t{}_fan_out = 1;", node_idx, node_idx, node_idx)?;
+                writeln!(out, "        for (int _d = 0; _d < t{}.ndim; _d++) t{}_numel *= t{}.shape[_d];", node_idx, node_idx, node_idx)?;
+                writeln!(out, "        if (t{}.ndim >= 2) {{ t{}_fan_in = t{}.shape[0]; t{}_fan_out = t{}.shape[t{}.ndim - 1]; }} else {{ t{}_fan_in = t{}.shape[0]; t{}_fan_out = 1; }}", node_idx, node_idx, node_idx, node_idx, node_idx, node_idx, node_idx, node_idx, node_idx)?;
+                writeln!(out, "        float t{}_xscale = sqrtf(6.0f / (float)(t{}_fan_in + t{}_fan_out));", node_idx, node_idx, node_idx)?;
+                writeln!(out, "        for (int i = 0; i < (int)t{}_numel; i++) t{}.data[i] = ((float)rand() / RAND_MAX - 0.5f) * 2.0f * t{}_xscale;", node_idx, node_idx, node_idx)?;
+                writeln!(out, "    }}")?;
             } else {
                 // Other variable (e.g., data) - declare struct but defer data allocation if symbolic dims
                 // load_csv will allocate the actual data
@@ -285,9 +347,6 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                         writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
                         emit_shape_init(out, node_idx, &node.shape)?;
                         writeln!(out, "    at_cross_entropy(&t{}, &t{}, &t{});", y_hat, y, node_idx)?;
-                        // Print loss each epoch (epoch variable should be in scope in training loop)
-                        writeln!(out, "    printf(\"Epoch %d: loss = %.6f\\n\", epoch, t{}.data[0]);", node_idx)?;
-                        writeln!(out, "    fflush(stdout);")?;
                     }
                 }
                 "mse" => {
@@ -297,8 +356,6 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                         writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
                         emit_shape_init(out, node_idx, &node.shape)?;
                         writeln!(out, "    at_mse(&t{}, &t{}, &t{});", y_hat, y, node_idx)?;
-                        writeln!(out, "    printf(\"Epoch %d: loss = %.6f\\n\", epoch, t{}.data[0]);", node_idx)?;
-                        writeln!(out, "    fflush(stdout);")?;
                     }
                 }
                 "sum" => {
@@ -408,7 +465,15 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                 "print" => {
                     if node.inputs.len() > 0 {
                         let input = node.inputs[0];
-                        writeln!(out, "    at_print_tensor(&t{});", input)?;
+                        let in_shape = &graph.nodes[input].shape;
+                        let numel: usize = in_shape.0.iter().filter_map(|d| match d { Dim::Fixed(x) => Some(*x), _ => None }).product();
+                        let is_scalar = in_shape.0.is_empty() || (numel == 1 && in_shape.0.iter().all(|d| matches!(d, Dim::Fixed(1))));
+                        if is_scalar {
+                            // Bare scalar value (e.g. loss, accuracy) - easy to parse.
+                            writeln!(out, "    printf(\"%.6f\\n\", t{}.data[0]);", input)?;
+                        } else {
+                            writeln!(out, "    at_print_tensor(&t{});", input)?;
+                        }
                     }
                 }
                 "save" => {
@@ -416,7 +481,15 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                 }
                 "opt_step" => {
                     // opt_step(model) — Adam update for all model params
+                    // Optional lr: opt_step(m, lr). Default 1e-3.
+                    let mut lr: f32 = 0.001;
+                    if node.inputs.len() > 1 {
+                        if let AutogradOp::Literal(v) = graph.nodes[node.inputs[1]].op {
+                            lr = v as f32;
+                        }
+                    }
                     writeln!(out, "        // ========== Adam Optimizer Step ==========")?;
+                    writeln!(out, "        const float adam_lr = {:.6}f;", lr)?;
                     writeln!(out, "        static int adam_step = 0;")?;
                     writeln!(out, "        adam_step++;")?;
                     let mut emitted = 0;
@@ -434,7 +507,7 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                                 writeln!(out, "            memset(t{}_v.data, 0, {} * sizeof(float));", n_idx, total)?;
                                 writeln!(out, "            t{}_v.shape = t{}.shape; t{}_v.ndim = t{}.ndim;", n_idx, n_idx, n_idx, n_idx)?;
                                 writeln!(out, "        }}")?;
-                                writeln!(out, "        at_adam_step(&t{}, &t{}_grad, &t{}_m, &t{}_v, adam_step, 0.001f, 0.9f, 0.999f, 1e-8f);", n_idx, n_idx, n_idx, n_idx)?;
+                                writeln!(out, "        at_adam_step(&t{}, &t{}_grad, &t{}_m, &t{}_v, adam_step, adam_lr, 0.9f, 0.999f, 1e-8f);", n_idx, n_idx, n_idx, n_idx)?;
                                 emitted += 1;
                             }
                         }
@@ -455,7 +528,8 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
         AutogradOp::ModelRef { model_name } => {
             writeln!(out, "    // Model instance: {}", model_name)?;
         }
-        AutogradOp::LoopStart { .. } | AutogradOp::LoopEnd => {
+        AutogradOp::LoopStart { .. } | AutogradOp::LoopEnd
+        | AutogradOp::CondStart { .. } | AutogradOp::ElseStart | AutogradOp::CondEnd => {
             // Handled by emit_graph
         }
         _ => {

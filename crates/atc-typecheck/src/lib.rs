@@ -110,6 +110,9 @@ pub enum AutogradOp {
     ModelCall { model_name: String, method: String },  // Model method call (e.g., "m.forward")
     LoopStart { iter_name: String, start: usize, end: usize },  // For loop start
     LoopEnd,  // For loop end
+    CondStart { cond_idx: usize },  // If-statement start (condition node index)
+    ElseStart,  // If-statement else branch start
+    CondEnd,  // If-statement end
 }
 
 pub fn typecheck_program(program: &[TopLevel]) -> Result<(TypeEnv, Vec<AutogradGraph>)> {
@@ -419,9 +422,31 @@ fn build_stmt(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
             });
         }
         Stmt::If { cond, then_body, else_body } => {
-            build_expr(env, nodes, var_map, loss_node, cond)?;
+            // Emit condition expression; its result node is the branch condition.
+            let cond_idx = build_expr(env, nodes, var_map, loss_node, cond)?;
+            nodes.push(AutogradNode {
+                op: AutogradOp::CondStart { cond_idx },
+                inputs: vec![],
+                shape: Shape(vec![]),
+                dtype: DType::F32,
+                grad_node: None,
+            });
             for stmt in then_body { build_stmt(env, nodes, var_map, stmt, loss_node)?; }
+            nodes.push(AutogradNode {
+                op: AutogradOp::ElseStart,
+                inputs: vec![],
+                shape: Shape(vec![]),
+                dtype: DType::F32,
+                grad_node: None,
+            });
             for stmt in else_body { build_stmt(env, nodes, var_map, stmt, loss_node)?; }
+            nodes.push(AutogradNode {
+                op: AutogradOp::CondEnd,
+                inputs: vec![],
+                shape: Shape(vec![]),
+                dtype: DType::F32,
+                grad_node: None,
+            });
         }
     }
     Ok(())
@@ -433,15 +458,22 @@ fn extract_slice_params(indices: &[Slice], ndim: usize) -> (usize, isize, isize)
     // that is NOT a full range (i.e., actually slices the dimension)
     for (dim_idx, slice) in indices.iter().enumerate() {
         if dim_idx >= ndim { break; }
-        if let Slice::Range(start, end) = slice {
-            // Skip full-range slices (start=None, end=None) like ":"
-            if start.is_none() && end.is_none() {
-                continue;
+        match slice {
+            Slice::Range(start, end) => {
+                // Skip full-range slices (start=None, end=None) like ":"
+                if start.is_none() && end.is_none() {
+                    continue;
+                }
+                let s = start.unwrap_or(0) as isize;
+                // Use a large number to represent "to end" instead of -1
+                let e = end.map(|e| e as isize).unwrap_or(i32::MAX as isize);
+                return (dim_idx, s, e);
             }
-            let s = start.unwrap_or(0) as isize;
-            // Use a large number to represent "to end" instead of -1
-            let e = end.map(|e| e as isize).unwrap_or(i32::MAX as isize);
-            return (dim_idx, s, e);
+            Slice::Index(k) => {
+                // Single index: select one element along this dimension [k, k+1)
+                return (dim_idx, *k as isize, (*k + 1) as isize);
+            }
+            Slice::Expr(_) => {}
         }
     }
     // Default: axis 0, full range

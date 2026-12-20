@@ -6,7 +6,7 @@ model QXor:
     forward(x: Tensor[f32, (N, 2)]) -> Tensor[f32, (N, 1)]:
         wq = quantize_i8(w)
         wd = dequantize_i8(wq)
-        out = matmul_i8(x, wq) + b
+        out = matmul_i8(x, w) + b
         print(wd)
         return out
 

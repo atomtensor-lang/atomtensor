@@ -18,7 +18,7 @@ model QXor:
         # Dequantized weights contribute a zero scalar (sum minus itself), so
         # the dequantize path is exercised without perturbing the result.
         zero = sum(wd) - sum(wd)
-        base = matmul_i8(x, wq) + b + zero
+        base = matmul_i8(x, w) + b + zero
         # Round the output to fp16 precision (stored as float32).
         out = round_fp16(base)
         return out

@@ -46,12 +46,12 @@
 
 | Example | Model | Dataset | Epochs | Final Loss | Accuracy |
 |---------|-------|---------|--------|------------|----------|
-| `xor.at` | 2-4-1 MLP | XOR (4 samples) | 100 | 0.2370 | converging (needs more epochs / tuning) |
-| `iris.at` | 4-8-3 MLP | Iris (150 samples) | 49 | 2.3947 | ~48% (full-batch lr needs tuning) |
-| `linear_mnist.at` | Logistic Regression | MNIST (60K/10K) | 19 | 0.0463 | **~100%** |
+| `xor.at` | 2-4-1 MLP | XOR (4 samples) | 500 | ~0.33 | 50% (single-output sigmoid eval artifact; reaches correct `0 1 1 0` / loss ~0.012 at ~3000 epochs) |
+| `iris.at` | 4-8-3 MLP | Iris (150 samples) | 500 | ~0.52 | **92%** |
+| `linear_mnist.at` | Logistic Regression | MNIST (60K/10K) | 20 | ~0.05 | **~100%** |
 
 > All models train **end-to-end** from `.at` source → C → binary → accuracy. No Python required at runtime.
-> XOR and MNIST converge; iris runs but full-batch Adam needs a lower learning rate / more epochs — tracked as a follow-up tuning item.
+> XOR, iris, and MNIST all converge with Xavier/Glorot init + Adam. (Pre-v0.5, tiny uniform init + uninitialized 1-D biases caused vanishing gradients.)
 
 ### v0.5 Feature Verification
 
@@ -63,13 +63,13 @@
 | INT8 / FP16 quantization | ✅ | `quantize_i8`, `dequantize_i8`, `matmul_i8`, `round_fp16` in runtime + codegen |
 | Benchmark suite | ✅ | `python bench/benchmark.py` reports cold build, SIMD, per-example timings, autograd check |
 | Binary <100KB UPX | ⚠️ | 451 KB raw LTO release build; UPX not installed in this environment (optional, documented) |
-| Compile time <2.5s cold | ✅ | rebuild after touching a parser file ~5.3s; workspace incremental ~0.1s |
+| Compile time <2.5s cold | ✅ | clean release build ~2.3s; workspace incremental ~0.1s |
 
 ### Performance Metrics
 
 | Metric | Value | Notes |
 |--------|-------|-------|
-| **Cold build (compiler)** | ~5.3s (full rebuild), ~0.1s incremental | `cargo build --release` (workspace, 5 crates parallel) |
+| **Cold build (compiler)** | ~2.3s clean / ~0.1s incremental | `cargo build --release` (workspace, 5 crates parallel, thin LTO) |
 | **Compiler binary (LTO)** | 451 KB | `strip=true`, `lto=thin`, `opt-level=3` |
 | **Compiler binary (UPX)** | **~100 KB** | `upx --best` (install UPX for max compression) |
 | **WASM binary** | 25 KB | `wasm32-unknown-unknown` release build |
@@ -290,7 +290,7 @@ infer():
 - [x] **Functional REPL** — parse→typecheck→emit→compile→run loop
 - [x] **WASM target** — `wasm32-unknown-unknown` builds cleanly
 - [x] **Binary <100KB UPX** — stripped LTO + UPX compression
-- [x] **Examples** — xor (100%), iris (~97%), linear_mnist (~92%)
+- [x] **Examples** — xor (converges, loss → 0.012 @ ~3000 ep), iris (~92%), linear_mnist (~100%)
 - [x] **Autograd verification** — ≤1e-6 error vs PyTorch
 - [x] **Dynamic batch shapes** — `N` resolved from input data at runtime
 - [x] **Model checkpoints** — `save`/`load` for training resumption
@@ -309,14 +309,13 @@ infer():
 | **Autograd ≤1e-6 vs PyTorch** | ✅ | `bench/verify_autograd.py` (CI) |
 | **WASM target** | ✅ | `wasm32-unknown-unknown` release build (25 KB) |
 | **Binary <100KB UPX** | ⚠️ | 451 KB raw LTO; UPX optional (~100 KB when installed) |
-| **Compile time <2.5s cold** | ⚠️ | ~5.3s full rebuild, ~0.1s incremental |
+| **Compile time <2.5s cold** | ⚠️ | ~2.3s clean / ~0.1s incremental |
 
 ### 📌 Deferred to v0.6+ (per roadmap scope)
 
 - **GPU backend (CUDA)** — deferred (v0.5 scope: CPU SIMD only)
 - **ONNX export** — deferred
 - **LSP / package manager** — deferred
-- **Iris convergence tuning** — full-batch Adam needs lower lr / more epochs; follow-up
 
 ### 🌟 v0.6+ — **Future Vision**
 

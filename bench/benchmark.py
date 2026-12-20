@@ -27,7 +27,7 @@ EXAMPLES = os.path.join(ROOT, "examples")
 RUNTIME = os.path.join(ROOT, "runtime")
 TARGET = os.path.join(ROOT, "target", "release", "atc.exe")
 
-EXAMPLES_LIST = ["xor", "iris", "linear_mnist"]
+EXAMPLES_LIST = ["xor", "iris", "linear_mnist", "quant"]
 
 
 def run(cmd, cwd=None, timeout=600):
