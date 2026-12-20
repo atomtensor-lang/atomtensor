@@ -74,6 +74,16 @@ void at_accuracy(const Tensor *y_hat, const Tensor *y, Tensor *acc);
 void at_load_csv(const char *path, Tensor *out);
 void at_slice_copy(const Tensor *src, Tensor *dst, int axis, int start, int end, Arena *arena);
 
+// ========== Quantization (INT8 / FP16) ==========
+// Inference helpers. quantize_i8 returns a tensor with the same shape whose
+// last data element stores the per-tensor scale (hidden, used by
+// dequantize_i8). Not differentiable: intended for export/inference paths.
+void at_quantize_i8(const Tensor *in, Tensor *q, Tensor *scale);
+void at_dequantize_i8(const Tensor *q, const Tensor *scale, Tensor *out);
+void at_dequantize_i8_auto(const Tensor *q, Tensor *out);
+void at_matmul_i8(const Tensor *a, const Tensor *b, Tensor *out);
+void at_round_fp16(Tensor *t);
+
 // Backward (Autograd) Ops
 void at_matmul_grad(const Tensor *grad_out, const Tensor *a, const Tensor *b, Tensor *grad_a, Tensor *grad_b, Arena *arena);
 void at_relu_grad(const Tensor *grad_out, const Tensor *out, Tensor *grad_in);

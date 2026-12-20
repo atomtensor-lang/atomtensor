@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::Write;
 use atc_typecheck::{AutogradGraph, AutogradOp, AutogradNode};
-use atc_ast::{Shape, Dim};
+use atc_ast::{Shape, Dim, DType};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 

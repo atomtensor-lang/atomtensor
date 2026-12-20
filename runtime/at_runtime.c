@@ -721,6 +721,136 @@ void at_div_backward(const Tensor *g, const Tensor *a, const Tensor *b, Tensor *
     }
 }
 
+// ========== QUANTIZATION (INT8 / FP16) ==========
+// Per-tensor asymmetric int8 quantization: q = clamp(round(x/scale), -127, 127),
+// scale = max|x| / 127. Values stored in float tensors within int8 range.
+
+void at_quantize_i8(const Tensor *in, Tensor *q, Tensor *scale) {
+    size_t total = 1;
+    for (int i = 0; i < in->ndim; i++) total *= in->shape[i];
+    float maxabs = 0.0f;
+    for (size_t i = 0; i < total; i++) {
+        float v = fabsf(in->data[i]);
+        if (v > maxabs) maxabs = v;
+    }
+    float s = (maxabs > 1e-12f) ? (maxabs / 127.0f) : 1.0f;
+    if (scale->data == NULL) scale->data = (float*)malloc(sizeof(float));
+    if (scale->shape == NULL) scale->shape = (size_t*)malloc(sizeof(size_t));
+    scale->shape[0] = 1;
+    scale->ndim = 1;
+    scale->data[0] = s;
+    // q carries one hidden extra element (data[total]) holding the scale so that
+    // dequantize_i8(q) needs no companion tensor. Shape/ndim stay equal to in.
+    if (q->data == NULL) q->data = (float*)malloc((total + 1) * sizeof(float));
+    if (q->shape == NULL) q->shape = (size_t*)malloc(sizeof(size_t));
+    for (int i = 0; i < in->ndim; i++) q->shape[i] = in->shape[i];
+    q->ndim = in->ndim;
+    for (size_t i = 0; i < total; i++) {
+        int v = (int)lroundf(in->data[i] / s);
+        if (v > 127) v = 127;
+        if (v < -127) v = -127;
+        q->data[i] = (float)v;
+    }
+    q->data[total] = s;
+}
+
+void at_dequantize_i8(const Tensor *q, const Tensor *scale, Tensor *out) {
+    size_t total = 1;
+    for (int i = 0; i < q->ndim; i++) total *= q->shape[i];
+    float s = scale->data[0];
+    if (out->data == NULL) out->data = (float*)malloc(total * sizeof(float));
+    if (out->shape == NULL) out->shape = (size_t*)malloc(sizeof(size_t));
+    for (int i = 0; i < q->ndim; i++) out->shape[i] = q->shape[i];
+    out->ndim = q->ndim;
+    for (size_t i = 0; i < total; i++) out->data[i] = q->data[i] * s;
+}
+
+// Dequantize a quantized tensor produced by quantize_i8 (scale stored in q.data[total]).
+void at_dequantize_i8_auto(const Tensor *q, Tensor *out) {
+    size_t total = 1;
+    for (int i = 0; i < q->ndim; i++) total *= q->shape[i];
+    if (total == 0 || q->data == NULL) return;
+    float s = q->data[total];
+    if (out->data == NULL) out->data = (float*)malloc(total * sizeof(float));
+    if (out->shape == NULL) out->shape = (size_t*)malloc(sizeof(size_t));
+    for (int i = 0; i < q->ndim; i++) out->shape[i] = q->shape[i];
+    out->ndim = q->ndim;
+    for (size_t i = 0; i < total; i++) out->data[i] = q->data[i] * s;
+}
+
+// Quantized int8 matmul: quantize both operands per-tensor, integer matmul,
+// dequantize result with scale_a * scale_b. Inference-only (no autograd).
+void at_matmul_i8(const Tensor *a, const Tensor *b, Tensor *out) {
+    size_t M = a->shape[0], K = a->shape[1], N = b->shape[1];
+    // per-tensor scales
+    float amax = 0, bmax = 0;
+    for (size_t i = 0; i < M * K; i++) { float v = fabsf(a->data[i]); if (v > amax) amax = v; }
+    for (size_t i = 0; i < K * N; i++) { float v = fabsf(b->data[i]); if (v > bmax) bmax = v; }
+    float sa = (amax > 1e-12f) ? (amax / 127.0f) : 1.0f;
+    float sb = (bmax > 1e-12f) ? (bmax / 127.0f) : 1.0f;
+    // quantize to int8 (stored as float)
+    float *qa = (float*)malloc(M * K * sizeof(float));
+    float *qb = (float*)malloc(K * N * sizeof(float));
+    int *ia = (int*)malloc(M * K * sizeof(int));
+    int *ib = (int*)malloc(K * N * sizeof(int));
+    for (size_t i = 0; i < M * K; i++) {
+        float v = a->data[i] / sa; int q = (int)lroundf(v); if (q > 127) q = 127; if (q < -127) q = -127;
+        qa[i] = (float)q; ia[i] = q;
+    }
+    for (size_t i = 0; i < K * N; i++) {
+        float v = b->data[i] / sb; int q = (int)lroundf(v); if (q > 127) q = 127; if (q < -127) q = -127;
+        qb[i] = (float)q; ib[i] = q;
+    }
+    // int8 matmul accumulate in int32, then dequantize
+    if (out->data == NULL) out->data = (float*)malloc(M * N * sizeof(float));
+    if (out->shape == NULL) out->shape = (size_t*)malloc(2 * sizeof(size_t));
+    out->shape[0] = M; out->shape[1] = N; out->ndim = 2;
+    float ds = sa * sb;
+    for (size_t i = 0; i < M; i++)
+        for (size_t j = 0; j < N; j++) {
+            int acc = 0;
+            for (size_t k = 0; k < K; k++) acc += ia[i * K + k] * ib[k * N + j];
+            out->data[i * N + j] = (float)acc * ds;
+        }
+    free(qa); free(qb); free(ia); free(ib);
+}
+
+// Round a float to nearest fp16 precision (returns float32 holding the value).
+static float round_to_fp16(float v) {
+    unsigned int x;
+    memcpy(&x, &v, 4);
+    unsigned int sign = (x >> 16) & 0x8000u;
+    unsigned int exp = (x >> 23) & 0xFFu;
+    unsigned int frac = x & 0x7FFFFFu;
+    if (exp == 0 || exp == 255) return v; // zero/subnormal/inf/nan: leave as-is
+    int e = (int)exp - 127;          // float exponent
+    int he = e + 15;                 // half exponent (bias 15)
+    if (he <= 0) return v;           // half subnormal range: fallback
+    if (he >= 31) {
+        unsigned int hx = sign | 0x7C00u; // inf/nan saturation
+        float out;
+        unsigned int fx = (hx & 0x8000u) << 16;
+        memcpy(&out, &fx, 4);
+        return out;
+    }
+    frac = (frac + 0x1000u) >> 13;   // round mantissa to 10 bits
+    if (frac >= 0x400u) { frac = 0; he++; }
+    unsigned int hx = sign | ((unsigned int)he << 10) | (frac & 0x3FFu);
+    unsigned int fx = (hx & 0x8000u) << 16
+                    | ((unsigned int)(he + 112) << 23)
+                    | ((frac & 0x3FFu) << 13);
+    float out;
+    memcpy(&out, &fx, 4);
+    return out;
+}
+
+// FP16 storage helper (values rounded to fp16 precision, stored as float32)
+void at_round_fp16(Tensor *t) {
+    size_t total = 1;
+    for (int i = 0; i < t->ndim; i++) total *= t->shape[i];
+    for (size_t i = 0; i < total; i++) t->data[i] = round_to_fp16(t->data[i]);
+}
+
 void at_slice_grad(const Tensor *grad_out, const Tensor *in, Tensor *grad_in, int axis, int start, int end) {
     // grad_in gets gradient accumulated at the slice positions
     // For simplicity, assume 2D tensor and axis=0 (row slice) or axis=1 (col slice)
