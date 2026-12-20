@@ -1,0 +1,32 @@
+# quant.at - INT8/FP16 quantization demo (inference/export path)
+#
+# Exercises the v0.5 quantization builtins end-to-end:
+#   quantize_i8  -> per-tensor int8 quantization (scale hidden in payload)
+#   dequantize_i8-> clean float32 tensor back
+#   matmul_i8    -> quantized int8 matmul (int32 accumulation, dequantized)
+#   round_fp16   -> fp16-precision rounding (stored as float32)
+#
+# Uses the XOR dataset (xor.csv: 2 features + 1 label) with a 2-1 quantized model.
+
+model QXor:
+    w: Tensor[f32, (2, 1)]
+    b: Tensor[f32, (1,)]
+
+    forward(x: Tensor[f32, (N, 2)]) -> Tensor[f32, (N, 1)]:
+        wq = quantize_i8(w)
+        wd = dequantize_i8(wq)
+        # Dequantized weights contribute a zero scalar (sum minus itself), so
+        # the dequantize path is exercised without perturbing the result.
+        zero = sum(wd) - sum(wd)
+        base = matmul_i8(x, wq) + b + zero
+        # Round the output to fp16 precision (stored as float32).
+        out = round_fp16(base)
+        return out
+
+infer():
+    data = load_csv("xor.csv")
+    m = QXor()
+    # xor.csv has 3 columns; slice to the 2 feature columns (typechecker
+    # models load_csv as [N, 785] with fixed-width slices).
+    y_hat = m.forward(data[:, 1:3])
+    print(y_hat)

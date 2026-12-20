@@ -1,0 +1,17 @@
+# quant_min3.at - dequantize printed separately, no sum/zero
+model QXor:
+    w: Tensor[f32, (2, 1)]
+    b: Tensor[f32, (1,)]
+
+    forward(x: Tensor[f32, (N, 2)]) -> Tensor[f32, (N, 1)]:
+        wq = quantize_i8(w)
+        wd = dequantize_i8(wq)
+        out = matmul_i8(x, wq) + b
+        print(wd)
+        return out
+
+infer():
+    data = load_csv("xor.csv")
+    m = QXor()
+    y_hat = m.forward(data[:, 1:3])
+    print(y_hat)

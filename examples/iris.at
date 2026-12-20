@@ -16,7 +16,7 @@ train():
     data = load_csv("iris.csv")
     m = IrisNet()
     
-    for epoch in 1..50:
+    for epoch in 1..500:
         y_hat = m.forward(data[:, 0:4])
         loss = cross_entropy(y_hat, data[:, 4:5])
         loss.backward()
@@ -32,6 +32,6 @@ train():
     
     # Test comparison and logical operators
     pred = argmax(y_hat, 1)
-    correct = (pred == data[:, 4:5])
+    correct = (pred == data[:, 4])
     acc = sum(correct) / 150.0
     print(acc)

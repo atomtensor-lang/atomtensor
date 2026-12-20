@@ -14,7 +14,7 @@ model XORNet:
 train():
     data = load_csv("xor.csv")
     m = XORNet()
-    for epoch in 1..100:
+    for epoch in 1..500:
         y_hat = m.forward(data[:, 0:2])
         loss = mse(y_hat, data[:, 2:3])
         loss.backward()
