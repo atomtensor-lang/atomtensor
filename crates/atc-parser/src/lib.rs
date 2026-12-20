@@ -34,6 +34,7 @@ struct Lexer<'a> {
     indent_stack: Vec<usize>,
     pending_dedents: usize,
     pending_indent: Option<Token>,
+    line_has_content: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -45,6 +46,7 @@ impl<'a> Lexer<'a> {
             indent_stack: vec![0],
             pending_dedents: 0,
             pending_indent: None,
+            line_has_content: false,
         }
     }
 
@@ -59,9 +61,26 @@ impl<'a> Lexer<'a> {
 
         self.skip_whitespace_and_comments()?;
 
+        // Track whether this line has content (for synthesizing a terminating
+        // Newline at EOF when the source ends mid-line). skip_whitespace stops
+        // at non-whitespace (including '\n'), so if the peeked char is a
+        // content char, this line has content.
+        if matches!(self.chars.peek(), Some(c) if *c != '\n') {
+            self.line_has_content = true;
+        }
+
         let c = match self.chars.next() {
             Some(c) => c,
             None => {
+                // Synthesize a terminating Newline when the source ends mid-line
+                // (no trailing \n) so a final statement is parsed correctly.
+                if self.line_has_content {
+                    if let Some(token) = self.handle_indent()? {
+                        self.pending_indent = Some(token);
+                    }
+                    self.line_has_content = false;
+                    return Ok(Token::Newline);
+                }
                 // Flush entire indent stack to base (0) before EOF
                 while self.indent_stack.len() > 1 {
                     self.indent_stack.pop();
@@ -79,6 +98,7 @@ impl<'a> Lexer<'a> {
             '\n' => {
                 self.line += 1;
                 self.col = 1;
+                self.line_has_content = false;
                 if let Some(token) = self.handle_indent()? {
                     self.pending_indent = Some(token);
                 }
@@ -176,11 +196,28 @@ impl<'a> Lexer<'a> {
             '{' => Ok(Token::LBrace),
             '}' => Ok(Token::RBrace),
             '#' => {
+                // Consume comment text to end of line (non-recursive: no desync of
+                // pending_dedents/pending_indent). If a \n follows, process it
+                // exactly like the '\n' arm so handle_indent() keeps the indent
+                // stack in sync. EOF after a comment (no trailing newline) is safe.
                 while let Some(&c) = self.chars.peek() {
                     if c == '\n' { break; }
                     self.chars.next();
                 }
-                self.next_token()
+                if self.chars.peek() == Some(&'\n') {
+                    self.chars.next();
+                    self.line += 1;
+                    self.col = 1;
+                    self.line_has_content = false;
+                    if let Some(token) = self.handle_indent()? {
+                        self.pending_indent = Some(token);
+                    }
+                } else {
+                    // Comment at EOF without trailing newline: reset so the EOF
+                    // arm doesn't synthesize a second Newline on the next call.
+                    self.line_has_content = false;
+                }
+                return Ok(Token::Newline);
             }
             c if c.is_ascii_digit() || (c == '-' && self.chars.peek().map(|&x| x.is_ascii_digit()).unwrap_or(false)) => {
                 self.parse_number(c)

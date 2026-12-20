@@ -275,18 +275,41 @@ fn unify_shape_binop(op: &BinOp, a: &Shape, b: &Shape) -> Result<Shape> {
             Ok(Shape(vec![m, n]))
         }
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
-            // All element-wise ops preserve shape
-            if a == b { Ok(a.clone()) } else { bail!("broadcast not yet supported: {:?} vs {:?}", a, b) }
+            // Numpy-style element-wise broadcasting
+            broadcast_shape(a, b)
         }
         BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge | BinOp::Eq | BinOp::Ne => {
-            // Comparison ops return scalar (reduction)
+            // Comparison ops broadcast then return scalar (reduction)
+            let _ = broadcast_shape(a, b)?;
             Ok(Shape(vec![Dim::Fixed(1)]))
         }
         BinOp::And | BinOp::Or => {
-            // Logical ops preserve shape
-            if a == b { Ok(a.clone()) } else { bail!("broadcast not yet supported: {:?} vs {:?}", a, b) }
+            // Logical ops broadcast element-wise
+            broadcast_shape(a, b)
         }
     }
+}
+
+/// Numpy-style broadcasting: align right, a dim is compatible if equal or one is 1.
+fn broadcast_shape(a: &Shape, b: &Shape) -> Result<Shape> {
+    let ad = &a.0;
+    let bd = &b.0;
+    let n = ad.len().max(bd.len());
+    let mut out: Vec<Dim> = Vec::with_capacity(n);
+    for i in 0..n {
+        let da = if i < n - ad.len() { None } else { Some(&ad[i - (n - ad.len())]) };
+        let db = if i < n - bd.len() { None } else { Some(&bd[i - (n - bd.len())]) };
+        match (da, db) {
+            (Some(x), None) => out.push(x.clone()),
+            (None, Some(y)) => out.push(y.clone()),
+            (Some(x), Some(y)) if x == y => out.push(x.clone()),
+            (Some(Dim::Fixed(1)), Some(y)) => out.push(y.clone()),
+            (Some(x), Some(Dim::Fixed(1))) => out.push(x.clone()),
+            (Some(x), Some(y)) => bail!("broadcast not supported: {:?} vs {:?}", x, y),
+            (None, None) => unreachable!(),
+        }
+    }
+    Ok(Shape(out))
 }
 
 pub fn build_autograd_graph(env: &mut TypeEnv, stmts: &[Stmt]) -> Result<AutogradGraph> {
@@ -339,6 +362,16 @@ fn build_stmt(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
         Stmt::Return(expr) => { build_expr(env, nodes, var_map, loss_node, expr)?; }
         Stmt::Call(expr) => { build_expr(env, nodes, var_map, loss_node, expr)?; }
         Stmt::For { var, start: _start, end: _end, body } => {
+            // Register loop variable so Expr::Var(var) resolves inside the body
+            let var_idx = nodes.len();
+            nodes.push(AutogradNode {
+                op: AutogradOp::Variable(var.clone()),
+                inputs: vec![],
+                shape: Shape(vec![Dim::Fixed(1)]),
+                dtype: DType::I32,
+                grad_node: None,
+            });
+            var_map.insert(var.clone(), var_idx);
             // Build loop body once (not unrolled) - emit LoopStart/LoopEnd markers
             let iter_name = var.clone();
             let idx_start = nodes.len();
@@ -665,7 +698,8 @@ fn unify_shape_autograd(op: &AutogradOp, a: &Shape, b: &Shape) -> Result<Shape> 
             Ok(Shape(vec![m, n]))
         }
         AutogradOp::Add | AutogradOp::Sub | AutogradOp::Mul | AutogradOp::Div => {
-            if a == b { Ok(a.clone()) } else { bail!("broadcast not supported") }
+            // Numpy-style element-wise broadcasting
+            broadcast_shape(a, b)
         }
         _ => Ok(a.clone()),
     }
