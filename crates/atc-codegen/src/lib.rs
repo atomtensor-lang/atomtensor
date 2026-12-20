@@ -351,6 +351,52 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                         writeln!(out, "    Tensor t{} = t{}; // tensor lit", node_idx, first)?;
                     }
                 }
+                // Quantization helpers (inference/export only; no backward arms)
+                "quantize_i8" => {
+                    if node.inputs.len() == 1 {
+                        let input = node.inputs[0];
+                        let ndim = node.shape.0.len();
+                        writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                        writeln!(out, "    t{}.ndim = {};", node_idx, ndim)?;
+                        writeln!(out, "    t{}.shape = (size_t*)at_arena_alloc(arena, {} * sizeof(size_t));", node_idx, ndim)?;
+                        writeln!(out, "    for (int _i = 0; _i < {}; _i++) t{}.shape[_i] = t{}.shape[_i];", ndim, node_idx, input)?;
+                        // Allocate numel+1: the last element stores the per-tensor
+                        // scale so dequantize_i8(q) needs no companion tensor.
+                        writeln!(out, "    size_t t{}_n = 1; for (int _i = 0; _i < {}; _i++) t{}_n *= t{}.shape[_i];", node_idx, ndim, node_idx, node_idx)?;
+                        writeln!(out, "    t{}.data = (float*)at_arena_alloc(arena, (t{}_n + 1) * sizeof(float));", node_idx, node_idx)?;
+                        // Hidden companion scalar holding the per-tensor scale.
+                        writeln!(out, "    Tensor t{}_scale = {{0}};", node_idx)?;
+                        writeln!(out, "    t{}_scale.shape = (size_t*)at_arena_alloc(arena, sizeof(size_t));", node_idx)?;
+                        writeln!(out, "    t{}_scale.shape[0] = 1;", node_idx)?;
+                        writeln!(out, "    t{}_scale.ndim = 1;", node_idx)?;
+                        writeln!(out, "    t{}_scale.data = (float*)at_arena_alloc(arena, sizeof(float));", node_idx)?;
+                        writeln!(out, "    at_quantize_i8(&t{}, &t{}, &t{}_scale);", input, node_idx, node_idx)?;
+                    }
+                }
+                "dequantize_i8" => {
+                    if node.inputs.len() == 1 {
+                        let q = node.inputs[0];
+                        writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                        emit_shape_init(out, node_idx, &node.shape)?;
+                        writeln!(out, "    at_dequantize_i8_auto(&t{}, &t{});", q, node_idx)?;
+                    }
+                }
+                "matmul_i8" => {
+                    if node.inputs.len() == 2 {
+                        let a = node.inputs[0];
+                        let b = node.inputs[1];
+                        writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                        emit_shape_init(out, node_idx, &node.shape)?;
+                        writeln!(out, "    at_matmul_i8(&t{}, &t{}, &t{});", a, b, node_idx)?;
+                    }
+                }
+                "round_fp16" => {
+                    if node.inputs.len() == 1 {
+                        let input = node.inputs[0];
+                        writeln!(out, "    Tensor t{} = t{}; // fp16 round in-place", node_idx, input)?;
+                        writeln!(out, "    at_round_fp16(&t{});", node_idx)?;
+                    }
+                }
                 "literal_str" => {
                     writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
                     writeln!(out, "    t{}.data = (float*)at_arena_alloc(arena, sizeof(float));", node_idx)?;
@@ -601,8 +647,19 @@ fn emit_backward_pass(out: &mut File, graph: &AutogradGraph, loss_idx: usize, _b
     Ok(())
 }
 
-fn emit_opt_step(out: &mut File, graph: &AutogradGraph, model_name: &str, _opt_step_idx: usize) -> Result<()> {
+fn emit_opt_step(out: &mut File, graph: &AutogradGraph, model_name: &str, opt_step_idx: usize) -> Result<()> {
     writeln!(out, "        // ========== Adam Optimizer Step ==========")?;
+
+    // Optional learning rate: opt_step(m) defaults to 1e-3, opt_step(m, lr) uses lr.
+    let mut lr: f32 = 0.001;
+    if let Some(node) = graph.nodes.get(opt_step_idx) {
+        if node.inputs.len() > 1 {
+            if let AutogradOp::Literal(v) = graph.nodes[node.inputs[1]].op {
+                lr = v as f32;
+            }
+        }
+    }
+    writeln!(out, "        const float adam_lr = {:.6}f;", lr)?;
     
     writeln!(out, "        static int adam_step_{} = 0;", model_name)?;
     writeln!(out, "        adam_step_{}++;", model_name)?;

@@ -204,6 +204,29 @@ fn infer_expr(env: &mut TypeEnv, local: &HashMap<String, (DType, Shape)>, expr: 
                         Ok((DType::F32, Shape(vec![Dim::Fixed(1)])))
                     }
                 }
+                // Quantization helpers: preserve shape (inference-only)
+                "quantize_i8" | "dequantize_i8" | "round_fp16" => {
+                    if let Some(arg) = args.first() {
+                        infer_expr(env, local, arg)
+                    } else {
+                        Ok((DType::F32, Shape(vec![Dim::Fixed(1)])))
+                    }
+                }
+                "matmul_i8" => {
+                    // [M,K] x [K,N] -> [M,N] (per-tensor int8 quantization, inference-only)
+                    if args.len() == 2 {
+                        let (dl, sl) = infer_expr(env, local, &args[0])?;
+                        let (_, sr) = infer_expr(env, local, &args[1])?;
+                        if sl.0.len() != 2 || sr.0.len() != 2 {
+                            bail!("matmul_i8 requires 2D tensors");
+                        }
+                        if sl.0[1] != sr.0[0] {
+                            bail!("matmul_i8 shape mismatch: {:?} vs {:?}", sl.0, sr.0);
+                        }
+                        return Ok((dl, Shape(vec![sl.0[0].clone(), sr.0[1].clone()])));
+                    }
+                    Ok((DType::F32, Shape(vec![Dim::Fixed(1)])))
+                }
                 "cross_entropy" => {
                     // cross_entropy(y_hat, y_true) -> scalar loss
                     // y_hat: [N, C], y_true: [N, 1] -> output: [1]
@@ -520,7 +543,19 @@ fn build_expr(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
                 } else { None }
             };
             let idx = nodes.len();
-            let shape = match name.as_str() {
+            let shape = if name == "matmul_i8" && input_idxs.len() == 2 {
+                // [M,K] x [K,N] -> [M,N] (per-tensor int8 quantization, inference-only)
+                let a = &nodes[input_idxs[0]].shape;
+                let b = &nodes[input_idxs[1]].shape;
+                if a.0.len() != 2 || b.0.len() != 2 {
+                    bail!("matmul_i8 requires 2D tensors");
+                }
+                if a.0[1] != b.0[0] {
+                    bail!("matmul_i8 shape mismatch: {:?} vs {:?}", a.0, b.0);
+                }
+                Shape(vec![a.0[0].clone(), b.0[1].clone()])
+            } else {
+            match name.as_str() {
                 "load_csv" => Shape(vec![Dim::Symbolic("N".into()), Dim::Fixed(785)]),
                 // Element-wise unary ops preserve shape
                 "relu" | "softmax" | "gelu" | "sigmoid" | "tanh" => {
@@ -529,6 +564,17 @@ fn build_expr(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
                     } else {
                         Shape(vec![Dim::Fixed(1)])
                     }
+                }
+                // Quantization helpers: preserve shape (inference-only)
+                "quantize_i8" | "dequantize_i8" | "round_fp16" => {
+                    if let Some(&first_input) = input_idxs.first() {
+                        nodes[first_input].shape.clone()
+                    } else {
+                        Shape(vec![Dim::Fixed(1)])
+                    }
+                }
+                "matmul_i8" => {
+                    Shape(vec![Dim::Fixed(1)])
                 }
                 "sum" => Shape(vec![Dim::Fixed(1)]),
                 "argmax" => {
@@ -550,6 +596,7 @@ fn build_expr(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
                     Shape(vec![Dim::Fixed((end - start) as usize)])
                 }
                 _ => Shape(vec![Dim::Fixed(1)]),
+            }
             };
             nodes.push(AutogradNode { op: AutogradOp::Call { name: name.clone() }, inputs: input_idxs, shape, dtype: DType::F32, grad_node: None });
             Ok(idx)

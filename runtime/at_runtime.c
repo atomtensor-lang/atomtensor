@@ -1,4 +1,4 @@
-#include "at.h"
+﻿#include "at.h"
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
@@ -238,165 +238,242 @@ void at_matmul(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
     }
 }
 
-void at_add(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
-    size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
-    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    vec_add(a->data, b->data, out->data, total);
+// ========== Broadcasting helpers (numpy-style, right-aligned) ==========
+#define AT_MAX_NDIM 8
+
+static size_t at_numel(const Tensor *t) {
+    size_t n = 1;
+    for (int i = 0; i < t->ndim; i++) n *= t->shape[i];
+    return n;
 }
 
-void at_sub(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
-    size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
-    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    vec_sub(a->data, b->data, out->data, total);
+// Compute the broadcast output shape (right-aligned). Returns 0 on incompatible shapes.
+static int at_broadcast_shape(const Tensor *a, const Tensor *b, size_t *out, int *out_ndim) {
+    int ndim = a->ndim > b->ndim ? a->ndim : b->ndim;
+    if (ndim > AT_MAX_NDIM) return 0;
+    for (int i = 0; i < ndim; i++) {
+        int ai = i - (ndim - a->ndim);
+        int bi = i - (ndim - b->ndim);
+        size_t da = (ai >= 0) ? a->shape[ai] : 1;
+        size_t db = (bi >= 0) ? b->shape[bi] : 1;
+        if (da == db) out[i] = da;
+        else if (da == 1) out[i] = db;
+        else if (db == 1) out[i] = da;
+        else return 0;
+    }
+    *out_ndim = ndim;
+    return 1;
 }
 
-void at_mul(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
-    size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
-    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    vec_mul(a->data, b->data, out->data, total);
+typedef struct {
+    const float *data;
+    int ndim;
+    size_t shape[AT_MAX_NDIM];   // broadcast shape
+    size_t ishape[AT_MAX_NDIM];  // operand shape (1-padded, right-aligned)
+    size_t istride[AT_MAX_NDIM];
+} ATBroadcast;
+
+static void at_bcast_init(const Tensor *t, int ndim, const size_t *bshape, ATBroadcast *v) {
+    v->data = t->data;
+    v->ndim = ndim;
+    int pad = ndim - t->ndim;
+    size_t st = 1;
+    for (int i = ndim - 1; i >= 0; i--) {
+        int src = i - pad;
+        if (src >= 0) {
+            v->ishape[i] = t->shape[src];
+            v->istride[i] = st;
+            st *= t->shape[src];
+        } else {
+            v->ishape[i] = 1;
+            v->istride[i] = 0;
+        }
+        v->shape[i] = bshape[i];
+    }
 }
 
-void at_div(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
-    size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
-    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    vec_div(a->data, b->data, out->data, total);
+static float at_bcast_get(const ATBroadcast *v, size_t idx) {
+    size_t rem = idx, off = 0;
+    for (int i = v->ndim - 1; i >= 0; i--) {
+        size_t c = rem % v->shape[i];
+        rem /= v->shape[i];
+        size_t ic = (v->ishape[i] == 1) ? 0 : c;
+        off += ic * v->istride[i];
+    }
+    return v->data[off];
 }
 
-void at_mod(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
+// Element-wise binary op with broadcasting. Fast path (identical shapes) uses the
+// SIMD vec_* kernel; otherwise iterates the broadcast output with stride mapping.
+static void at_elem_binop(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena,
+                          void (*vec)(float *, float *, float *, size_t),
+                          void (*scalar)(float, float, float *)) {
+    size_t bshape[AT_MAX_NDIM];
+    int ndim = 0;
+    if (!at_broadcast_shape(a, b, bshape, &ndim)) {
+        // Incompatible shapes: fall back to a's shape (typechecker should prevent this).
+        ndim = a->ndim;
+        for (int i = 0; i < ndim; i++) bshape[i] = a->shape[i];
+    }
     size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
+    for (int i = 0; i < ndim; i++) total *= bshape[i];
+
+    int same = (a->ndim == b->ndim);
+    if (same) {
+        for (int i = 0; i < ndim; i++) {
+            if (a->shape[i] != b->shape[i]) { same = 0; break; }
+        }
+    }
+
+    if (same) {
+        out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+        out->shape = a->shape;
+        out->ndim = a->ndim;
+        vec(a->data, b->data, out->data, total);
+    } else {
+        ATBroadcast va, vb;
+        at_bcast_init(a, ndim, bshape, &va);
+        at_bcast_init(b, ndim, bshape, &vb);
+        out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+        out->shape = (size_t*)at_arena_alloc(arena, ndim * sizeof(size_t));
+        for (int i = 0; i < ndim; i++) out->shape[i] = bshape[i];
+        out->ndim = ndim;
+        for (size_t i = 0; i < total; i++) {
+            float x = at_bcast_get(&va, i);
+            float y = at_bcast_get(&vb, i);
+            scalar(x, y, &out->data[i]);
+        }
+    }
+}
+
+static void at_sc_add(float x, float y, float *o) { *o = x + y; }
+static void at_sc_sub(float x, float y, float *o) { *o = x - y; }
+static void at_sc_mul(float x, float y, float *o) { *o = x * y; }
+static void at_sc_div(float x, float y, float *o) { *o = x / (y + 1e-12f); }
+static void at_sc_mod(float x, float y, float *o) { *o = fmodf(x, y + 1e-12f); }
+static void at_sc_lt(float x, float y, float *o) { *o = (x < y) ? 1.0f : 0.0f; }
+static void at_sc_gt(float x, float y, float *o) { *o = (x > y) ? 1.0f : 0.0f; }
+static void at_sc_le(float x, float y, float *o) { *o = (x <= y) ? 1.0f : 0.0f; }
+static void at_sc_ge(float x, float y, float *o) { *o = (x >= y) ? 1.0f : 0.0f; }
+static void at_sc_eq(float x, float y, float *o) { *o = (x == y) ? 1.0f : 0.0f; }
+static void at_sc_ne(float x, float y, float *o) { *o = (x != y) ? 1.0f : 0.0f; }
+static void at_sc_and(float x, float y, float *o) { *o = (x != 0.0f && y != 0.0f) ? 1.0f : 0.0f; }
+static void at_sc_or(float x, float y, float *o) { *o = (x != 0.0f || y != 0.0f) ? 1.0f : 0.0f; }
+
+static int at_same_shape(const Tensor *a, const Tensor *b) {
+    if (a->ndim != b->ndim) return 0;
+    for (int i = 0; i < a->ndim; i++) {
+        if (a->shape[i] != b->shape[i]) return 0;
+    }
+    return 1;
+}
+
+// Materialize both operands to the common broadcast shape in the arena.
+static void at_broadcast_both(const Tensor *a, const Tensor *b, Tensor *oa, Tensor *ob, Arena *arena) {
+    size_t bshape[AT_MAX_NDIM];
+    int ndim = 0;
+    if (!at_broadcast_shape(a, b, bshape, &ndim)) {
+        ndim = a->ndim;
+        for (int i = 0; i < ndim; i++) bshape[i] = a->shape[i];
+    }
+    size_t total = 1;
+    for (int i = 0; i < ndim; i++) total *= bshape[i];
+
+    oa->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+    oa->shape = (size_t*)at_arena_alloc(arena, ndim * sizeof(size_t));
+    for (int i = 0; i < ndim; i++) oa->shape[i] = bshape[i];
+    oa->ndim = ndim;
+
+    ob->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+    ob->shape = (size_t*)at_arena_alloc(arena, ndim * sizeof(size_t));
+    for (int i = 0; i < ndim; i++) ob->shape[i] = bshape[i];
+    ob->ndim = ndim;
+
+    ATBroadcast va, vb;
+    at_bcast_init(a, ndim, bshape, &va);
+    at_bcast_init(b, ndim, bshape, &vb);
+    for (size_t i = 0; i < total; i++) {
+        oa->data[i] = at_bcast_get(&va, i);
+        ob->data[i] = at_bcast_get(&vb, i);
+    }
+}
+
+#define AT_BINOP_BROADCAST(NAME, VEC)                                          \
+    void NAME(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {   \
+        if (!at_same_shape(a, b)) {                                            \
+            Tensor aa = {0}, bb = {0};                                         \
+            at_broadcast_both(a, b, &aa, &bb, arena);                          \
+            size_t total = at_numel(&aa);                                      \
+            out->data = (float*)at_arena_alloc(arena, total * sizeof(float)); \
+            out->shape = aa.shape;                                            \
+            out->ndim = aa.ndim;                                              \
+            VEC(aa.data, bb.data, out->data, total);                          \
+            return;                                                           \
+        }                                                                     \
+        size_t total = 1;                                                     \
+        for (int i = 0; i < a->ndim; i++) total *= a->shape[i];                \
+        out->data = (float*)at_arena_alloc(arena, total * sizeof(float));     \
+        out->shape = a->shape;                                                \
+        out->ndim = a->ndim;                                                  \
+        VEC(a->data, b->data, out->data, total);                              \
+    }
+
+AT_BINOP_BROADCAST(at_add, vec_add)
+AT_BINOP_BROADCAST(at_sub, vec_sub)
+AT_BINOP_BROADCAST(at_mul, vec_mul)
+AT_BINOP_BROADCAST(at_div, vec_div)
+AT_BINOP_BROADCAST(at_mod, vec_mod)
+
+static void at_cmp_binop(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena,
+                         void (*scalar)(float, float, float *)) {
+    if (at_same_shape(a, b)) {
+        size_t total = at_numel(a);
+        out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+        out->shape = a->shape;
+        out->ndim = a->ndim;
+        for (size_t i = 0; i < total; i++) scalar(a->data[i], b->data[i], &out->data[i]);
+        return;
+    }
+    Tensor aa = {0}, bb = {0};
+    at_broadcast_both(a, b, &aa, &bb, arena);
+    size_t total = at_numel(&aa);
     out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    vec_mod(a->data, b->data, out->data, total);
+    out->shape = aa.shape;
+    out->ndim = aa.ndim;
+    for (size_t i = 0; i < total; i++) scalar(aa.data[i], bb.data[i], &out->data[i]);
 }
 
 void at_lt(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
-    size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
-    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = (a->data[i] < b->data[i]) ? 1.0f : 0.0f;
-    }
+    at_cmp_binop(a, b, out, arena, at_sc_lt);
 }
 
 void at_gt(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
-    size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
-    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = (a->data[i] > b->data[i]) ? 1.0f : 0.0f;
-    }
+    at_cmp_binop(a, b, out, arena, at_sc_gt);
 }
 
 void at_le(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
-    size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
-    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = (a->data[i] <= b->data[i]) ? 1.0f : 0.0f;
-    }
+    at_cmp_binop(a, b, out, arena, at_sc_le);
 }
 
 void at_ge(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
-    size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
-    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = (a->data[i] >= b->data[i]) ? 1.0f : 0.0f;
-    }
+    at_cmp_binop(a, b, out, arena, at_sc_ge);
 }
 
 void at_eq(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
-    size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
-    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = (a->data[i] == b->data[i]) ? 1.0f : 0.0f;
-    }
+    at_cmp_binop(a, b, out, arena, at_sc_eq);
 }
 
 void at_ne(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
-    size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
-    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = (a->data[i] != b->data[i]) ? 1.0f : 0.0f;
-    }
+    at_cmp_binop(a, b, out, arena, at_sc_ne);
 }
 
 void at_and(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
-    size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
-    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = (a->data[i] != 0.0f && b->data[i] != 0.0f) ? 1.0f : 0.0f;
-    }
+    at_cmp_binop(a, b, out, arena, at_sc_and);
 }
 
 void at_or(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
-    size_t total = 1;
-    for(int i = 0; i < a->ndim; i++) total *= a->shape[i];
-    
-    out->data = (float*)at_arena_alloc(arena, total * sizeof(float));
-    out->shape = a->shape;
-    out->ndim = a->ndim;
-    
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = (a->data[i] != 0.0f || b->data[i] != 0.0f) ? 1.0f : 0.0f;
-    }
+    at_cmp_binop(a, b, out, arena, at_sc_or);
 }
-
 void at_relu(Tensor *inout) {
     size_t total = 1;
     for(int i = 0; i < inout->ndim; i++) total *= inout->shape[i];
@@ -982,7 +1059,7 @@ void at_load_csv(const char *path, Tensor *out) {
         exit(1);
     }
     
-    // Large fixed buffer (65536 bytes >> 785 cols x ~22 chars per value ≈ 17KB)
+    // Large fixed buffer (65536 bytes >> 785 cols x ~22 chars per value â‰ˆ 17KB)
     #define CSV_LINE_BUF 65536
     char line_buf[CSV_LINE_BUF];
     
@@ -996,7 +1073,7 @@ void at_load_csv(const char *path, Tensor *out) {
         }
         
         if (rows == 0) {
-            // Count commas in first line → cols = commas + 1
+            // Count commas in first line â†’ cols = commas + 1
             size_t commas = 0;
             for (size_t i = 0; i < len; i++) {
                 if (line_buf[i] == ',') commas++;
