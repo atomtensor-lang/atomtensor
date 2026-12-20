@@ -5,6 +5,190 @@
 #include <stdio.h>
 #include <limits.h>
 
+// ========== SIMD Runtime State ==========
+int at_simd_avx2 = 0;
+int at_simd_neon = 0;
+int at_simd_any = 0;
+
+// CPUID helper (x86)
+#if defined(AT_ARCH_X86)
+static void cpuid(int info[4], int leaf) {
+#if defined(_MSC_VER)
+    __cpuid(info, leaf);
+#else
+    __asm__ __volatile__("cpuid"
+        : "=a"(info[0]), "=b"(info[1]), "=c"(info[2]), "=d"(info[3])
+        : "a"(leaf), "c"(0));
+#endif
+}
+static int xsupports_avx2(void) {
+    int info[4];
+    cpuid(info, 1);
+    if (!(info[3] & (1 << 26))) return 0; // AVX not present
+    cpuid(info, 7);
+    return (info[1] & (1 << 5)) != 0; // AVX2 bit in EBX
+}
+#endif
+
+void at_simd_init(void) {
+#if defined(AT_ARCH_X86)
+    at_simd_avx2 = xsupports_avx2();
+#elif defined(AT_ARCH_ARM) && defined(AT_HAVE_NEON_INTRINSICS)
+    at_simd_neon = 1;
+#endif
+    at_simd_any = at_simd_avx2 || at_simd_neon;
+}
+
+int at_has_simd(void) {
+    return at_simd_any;
+}
+
+// ========== SIMD KERNELS (element-wise, contiguous) ==========
+
+#if defined(AT_HAVE_AVX2_INTRINSICS)
+static void vec_add_avx2(const float *a, const float *b, float *out, size_t n) {
+    size_t i = 0;
+    for (; i + 7 < n; i += 8) {
+        __m256 va = _mm256_loadu_ps(a + i);
+        __m256 vb = _mm256_loadu_ps(b + i);
+        _mm256_storeu_ps(out + i, _mm256_add_ps(va, vb));
+    }
+    for (; i < n; i++) out[i] = a[i] + b[i];
+}
+static void vec_sub_avx2(const float *a, const float *b, float *out, size_t n) {
+    size_t i = 0;
+    for (; i + 7 < n; i += 8) {
+        __m256 va = _mm256_loadu_ps(a + i);
+        __m256 vb = _mm256_loadu_ps(b + i);
+        _mm256_storeu_ps(out + i, _mm256_sub_ps(va, vb));
+    }
+    for (; i < n; i++) out[i] = a[i] - b[i];
+}
+static void vec_mul_avx2(const float *a, const float *b, float *out, size_t n) {
+    size_t i = 0;
+    for (; i + 7 < n; i += 8) {
+        __m256 va = _mm256_loadu_ps(a + i);
+        __m256 vb = _mm256_loadu_ps(b + i);
+        _mm256_storeu_ps(out + i, _mm256_mul_ps(va, vb));
+    }
+    for (; i < n; i++) out[i] = a[i] * b[i];
+}
+static void vec_div_avx2(const float *a, const float *b, float *out, size_t n) {
+    size_t i = 0;
+    for (; i + 7 < n; i += 8) {
+        __m256 va = _mm256_loadu_ps(a + i);
+        __m256 vb = _mm256_loadu_ps(b + i);
+        _mm256_storeu_ps(out + i, _mm256_div_ps(va, vb));
+    }
+    for (; i < n; i++) out[i] = a[i] / b[i];
+}
+static void vec_mod_avx2(const float *a, const float *b, float *out, size_t n) {
+    size_t i = 0;
+    for (; i + 7 < n; i += 8) {
+        __m256 va = _mm256_loadu_ps(a + i);
+        __m256 vb = _mm256_loadu_ps(b + i);
+        __m256 quot = _mm256_div_ps(va, vb);
+        __m256 trunc = _mm256_round_ps(quot, _MM_FROUND_TO_ZERO);
+        __m256 result = _mm256_sub_ps(va, _mm256_mul_ps(trunc, vb));
+        _mm256_storeu_ps(out + i, result);
+    }
+    for (; i < n; i++) out[i] = fmodf(a[i], b[i]);
+}
+#endif
+
+#if defined(AT_HAVE_NEON_INTRINSICS)
+static void vec_add_neon(const float *a, const float *b, float *out, size_t n) {
+    size_t i = 0;
+    for (; i + 3 < n; i += 4) {
+        float32x4_t va = vld1q_f32(a + i);
+        float32x4_t vb = vld1q_f32(b + i);
+        vst1q_f32(out + i, vaddq_f32(va, vb));
+    }
+    for (; i < n; i++) out[i] = a[i] + b[i];
+}
+static void vec_sub_neon(const float *a, const float *b, float *out, size_t n) {
+    size_t i = 0;
+    for (; i + 3 < n; i += 4) {
+        float32x4_t va = vld1q_f32(a + i);
+        float32x4_t vb = vld1q_f32(b + i);
+        vst1q_f32(out + i, vsubq_f32(va, vb));
+    }
+    for (; i < n; i++) out[i] = a[i] - b[i];
+}
+static void vec_mul_neon(const float *a, const float *b, float *out, size_t n) {
+    size_t i = 0;
+    for (; i + 3 < n; i += 8) {
+        float32x4_t va = vld1q_f32(a + i);
+        float32x4_t vb = vld1q_f32(b + i);
+        vst1q_f32(out + i, vmulq_f32(va, vb));
+        float32x4_t va2 = vld1q_f32(a + i + 4);
+        float32x4_t vb2 = vld1q_f32(b + i + 4);
+        vst1q_f32(out + i + 4, vmulq_f32(va2, vb2));
+    }
+    for (; i < n; i++) out[i] = a[i] * b[i];
+}
+static void vec_div_neon(const float *a, const float *b, float *out, size_t n) {
+    size_t i = 0;
+    for (; i + 3 < n; i += 4) {
+        float32x4_t va = vld1q_f32(a + i);
+        float32x4_t vb = vld1q_f32(b + i);
+        vst1q_f32(out + i, vdivq_f32(va, vb));
+    }
+    for (; i < n; i++) out[i] = a[i] / b[i];
+}
+static void vec_mod_neon(const float *a, const float *b, float *out, size_t n) {
+    size_t i = 0;
+    for (; i < n; i++) out[i] = fmodf(a[i], b[i]);
+}
+#endif
+
+// Dispatch wrappers
+static void vec_add(const float *a, const float *b, float *out, size_t n) {
+#if defined(AT_HAVE_AVX2_INTRINSICS)
+    if (at_simd_avx2) { vec_add_avx2(a, b, out, n); return; }
+#endif
+#if defined(AT_HAVE_NEON_INTRINSICS)
+    if (at_simd_neon) { vec_add_neon(a, b, out, n); return; }
+#endif
+    for (size_t i = 0; i < n; i++) out[i] = a[i] + b[i];
+}
+static void vec_sub(const float *a, const float *b, float *out, size_t n) {
+#if defined(AT_HAVE_AVX2_INTRINSICS)
+    if (at_simd_avx2) { vec_sub_avx2(a, b, out, n); return; }
+#endif
+#if defined(AT_HAVE_NEON_INTRINSICS)
+    if (at_simd_neon) { vec_sub_neon(a, b, out, n); return; }
+#endif
+    for (size_t i = 0; i < n; i++) out[i] = a[i] - b[i];
+}
+static void vec_mul(const float *a, const float *b, float *out, size_t n) {
+#if defined(AT_HAVE_AVX2_INTRINSICS)
+    if (at_simd_avx2) { vec_mul_avx2(a, b, out, n); return; }
+#endif
+#if defined(AT_HAVE_NEON_INTRINSICS)
+    if (at_simd_neon) { vec_mul_neon(a, b, out, n); return; }
+#endif
+    for (size_t i = 0; i < n; i++) out[i] = a[i] * b[i];
+}
+static void vec_div(const float *a, const float *b, float *out, size_t n) {
+#if defined(AT_HAVE_AVX2_INTRINSICS)
+    if (at_simd_avx2) { vec_div_avx2(a, b, out, n); return; }
+#endif
+#if defined(AT_HAVE_NEON_INTRINSICS)
+    if (at_simd_neon) { vec_div_neon(a, b, out, n); return; }
+#endif
+    for (size_t i = 0; i < n; i++) out[i] = a[i] / b[i];
+}
+static void vec_mod(const float *a, const float *b, float *out, size_t n) {
+#if defined(AT_HAVE_AVX2_INTRINSICS)
+    if (at_simd_avx2) { vec_mod_avx2(a, b, out, n); return; }
+#endif
+#if defined(AT_HAVE_NEON_INTRINSICS)
+    if (at_simd_neon) { vec_mod_neon(a, b, out, n); return; }
+#endif
+    for (size_t i = 0; i < n; i++) out[i] = fmodf(a[i], b[i]);
+}
+
 Arena* at_arena_new(size_t bytes) {
     Arena* a = (Arena*)malloc(sizeof(Arena));
     a->ptr = malloc(bytes);
@@ -62,9 +246,7 @@ void at_add(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
     out->shape = a->shape;
     out->ndim = a->ndim;
     
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = a->data[i] + b->data[i];
-    }
+    vec_add(a->data, b->data, out->data, total);
 }
 
 void at_sub(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
@@ -75,9 +257,7 @@ void at_sub(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
     out->shape = a->shape;
     out->ndim = a->ndim;
     
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = a->data[i] - b->data[i];
-    }
+    vec_sub(a->data, b->data, out->data, total);
 }
 
 void at_mul(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
@@ -88,9 +268,7 @@ void at_mul(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
     out->shape = a->shape;
     out->ndim = a->ndim;
     
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = a->data[i] * b->data[i];
-    }
+    vec_mul(a->data, b->data, out->data, total);
 }
 
 void at_div(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
@@ -101,12 +279,8 @@ void at_div(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
     out->shape = a->shape;
     out->ndim = a->ndim;
     
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = a->data[i] / b->data[i];
-    }
+    vec_div(a->data, b->data, out->data, total);
 }
-
-// ========== NEW OPERATORS (v0.3) ==========
 
 void at_mod(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
     size_t total = 1;
@@ -116,9 +290,7 @@ void at_mod(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
     out->shape = a->shape;
     out->ndim = a->ndim;
     
-    for(size_t i = 0; i < total; i++) {
-        out->data[i] = fmodf(a->data[i], b->data[i]);
-    }
+    vec_mod(a->data, b->data, out->data, total);
 }
 
 void at_lt(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena) {
@@ -233,6 +405,14 @@ void at_relu(Tensor *inout) {
     }
 }
 
+void at_sigmoid(Tensor *inout) {
+    size_t total = 1;
+    for(int i = 0; i < inout->ndim; i++) total *= inout->shape[i];
+    for(size_t i = 0; i < total; i++) {
+        inout->data[i] = 1.0f / (1.0f + expf(-inout->data[i]));
+    }
+}
+
 void at_softmax(Tensor *inout) {
     size_t N = inout->shape[0];
     size_t C = inout->shape[1];
@@ -304,6 +484,58 @@ void at_accuracy(const Tensor *y_hat, const Tensor *y, Tensor *acc) {
         if (pred == label) correct++;
     }
     acc->data[0] = (float)correct / (float)N;
+}
+
+void at_mse(const Tensor *y_hat, const Tensor *y, Tensor *loss) {
+    size_t N = y_hat->shape[0];
+    size_t C = y_hat->shape[1];
+    if (loss->data == NULL) loss->data = (float*)malloc(sizeof(float));
+    if (loss->shape == NULL) loss->shape = (size_t*)malloc(sizeof(size_t));
+    loss->shape[0] = 1;
+    loss->ndim = 1;
+    float total = 0;
+    for (size_t i = 0; i < N; i++)
+        for (size_t j = 0; j < C; j++) {
+            float d = y_hat->data[i * C + j] - y->data[i * C + j];
+            total += d * d;
+        }
+    loss->data[0] = total / (float)(N * C);
+}
+
+void at_sum(const Tensor *in, Tensor *out) {
+    size_t total = 1;
+    for (int i = 0; i < in->ndim; i++) total *= in->shape[i];
+    if (out->data == NULL) out->data = (float*)malloc(sizeof(float));
+    if (out->shape == NULL) out->shape = (size_t*)malloc(sizeof(size_t));
+    out->shape[0] = 1;
+    out->ndim = 1;
+    float s = 0;
+    for (size_t i = 0; i < total; i++) s += in->data[i];
+    out->data[0] = s;
+}
+
+void at_argmax(const Tensor *in, int axis, Tensor *out) {
+    size_t N = in->shape[0];
+    size_t C = in->shape[1];
+    if (out->data == NULL) out->data = (float*)malloc(N * sizeof(float));
+    if (out->shape == NULL) out->shape = (size_t*)malloc(sizeof(size_t));
+    out->shape[0] = N;
+    out->ndim = 1;
+    for (size_t i = 0; i < N; i++) {
+        int best = 0;
+        for (size_t j = 1; j < C; j++)
+            if (in->data[i * C + j] > in->data[i * C + best]) best = (int)j;
+        out->data[i] = (float)best;
+    }
+}
+
+void at_range(int start, int end, Tensor *out) {
+    size_t n = (size_t)(end - start);
+    if (out->data == NULL) out->data = (float*)malloc(n * sizeof(float));
+    if (out->shape == NULL) out->shape = (size_t*)malloc(sizeof(size_t));
+    out->shape[0] = n;
+    out->ndim = 1;
+    for (size_t i = 0; i < n; i++) out->data[i] = (float)(start + (int)i);
 }
 
 // ========== BACKWARD OPS (AUTOGRAD) ==========
@@ -407,6 +639,85 @@ void at_cross_entropy_grad(const Tensor *y_hat, const Tensor *y, Tensor *grad_y_
             float y_onehot = (j == (size_t)y->data[i]) ? 1.0f : 0.0f;
             grad_y_hat->data[i * C + j] = (y_hat->data[i * C + j] - y_onehot) / (float)N;
         }
+    }
+}
+
+void at_sigmoid_grad(const Tensor *grad_out, const Tensor *out, Tensor *grad_in) {
+    size_t total = 1;
+    for(int i = 0; i < out->ndim; i++) total *= out->shape[i];
+    if (grad_in->data == NULL) {
+        grad_in->data = (float*)malloc(total * sizeof(float));
+        memset(grad_in->data, 0, total * sizeof(float));
+        grad_in->shape = out->shape;
+        grad_in->ndim = out->ndim;
+    }
+    for(size_t i = 0; i < total; i++) {
+        float s = out->data[i];
+        grad_in->data[i] = grad_out->data[i] * s * (1.0f - s);
+    }
+}
+
+void at_mse_grad(const Tensor *y_hat, const Tensor *y, Tensor *grad_y_hat) {
+    size_t N = y_hat->shape[0];
+    size_t C = y_hat->shape[1];
+    if (grad_y_hat->data == NULL) {
+        grad_y_hat->data = (float*)malloc(N * C * sizeof(float));
+        memset(grad_y_hat->data, 0, N * C * sizeof(float));
+        grad_y_hat->shape = y_hat->shape;
+        grad_y_hat->ndim = y_hat->ndim;
+    }
+    float scale = 2.0f / (float)(N * C);
+    for (size_t i = 0; i < N; i++)
+        for (size_t j = 0; j < C; j++)
+            grad_y_hat->data[i * C + j] = (y_hat->data[i * C + j] - y->data[i * C + j]) * scale;
+}
+
+// Accumulate dst += scale * src (element-wise). Used for Add/Sub backward.
+void at_accum_add(const Tensor *src, Tensor *dst, float scale) {
+    size_t total = 1;
+    for (int i = 0; i < dst->ndim; i++) total *= dst->shape[i];
+    if (dst->data == NULL) {
+        dst->data = (float*)malloc(total * sizeof(float));
+        memset(dst->data, 0, total * sizeof(float));
+        dst->shape = src->shape;
+        dst->ndim = src->ndim;
+    }
+    for (size_t i = 0; i < total; i++) dst->data[i] += scale * src->data[i];
+}
+
+// Accumulate dst += src * other (element-wise). Used for Mul backward.
+void at_accum_mul(const Tensor *src, const Tensor *other, Tensor *dst) {
+    size_t total = 1;
+    for (int i = 0; i < dst->ndim; i++) total *= dst->shape[i];
+    if (dst->data == NULL) {
+        dst->data = (float*)malloc(total * sizeof(float));
+        memset(dst->data, 0, total * sizeof(float));
+        dst->shape = src->shape;
+        dst->ndim = src->ndim;
+    }
+    for (size_t i = 0; i < total; i++) dst->data[i] += src->data[i] * other->data[i];
+}
+
+// Division backward: grad_a += g/b ; grad_b -= g*a/b^2
+void at_div_backward(const Tensor *g, const Tensor *a, const Tensor *b, Tensor *grad_a, Tensor *grad_b) {
+    size_t total = 1;
+    for (int i = 0; i < grad_a->ndim; i++) total *= grad_a->shape[i];
+    if (grad_a->data == NULL) {
+        grad_a->data = (float*)malloc(total * sizeof(float));
+        memset(grad_a->data, 0, total * sizeof(float));
+        grad_a->shape = a->shape;
+        grad_a->ndim = a->ndim;
+    }
+    if (grad_b->data == NULL) {
+        grad_b->data = (float*)malloc(total * sizeof(float));
+        memset(grad_b->data, 0, total * sizeof(float));
+        grad_b->shape = b->shape;
+        grad_b->ndim = b->ndim;
+    }
+    for (size_t i = 0; i < total; i++) {
+        float inv = 1.0f / (b->data[i] + 1e-12f);
+        grad_a->data[i] += g->data[i] * inv;
+        grad_b->data[i] -= g->data[i] * a->data[i] * inv * inv;
     }
 }
 

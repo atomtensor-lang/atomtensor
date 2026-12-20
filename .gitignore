@@ -42,3 +42,5 @@ mingw64.7z
 
 # Logs
 *.log
+# Debug output
+*_out.txt

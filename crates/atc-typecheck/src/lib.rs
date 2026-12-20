@@ -101,6 +101,7 @@ pub enum AutogradOp {
     And,
     Or,
     Transpose,
+    LiteralStrVal(String),  // string literal (e.g. CSV path) carried into codegen
     Literal(f64),
     Variable(String),
     Call { name: String },
@@ -513,6 +514,11 @@ fn build_expr(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
             }
             
             // Builtin functions - special-case known functions with specific return shapes
+            let lit = |i: usize| -> Option<f64> {
+                if i < nodes.len() {
+                    if let AutogradOp::Literal(v) = &nodes[i].op { Some(*v) } else { None }
+                } else { None }
+            };
             let idx = nodes.len();
             let shape = match name.as_str() {
                 "load_csv" => Shape(vec![Dim::Symbolic("N".into()), Dim::Fixed(785)]),
@@ -523,6 +529,25 @@ fn build_expr(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
                     } else {
                         Shape(vec![Dim::Fixed(1)])
                     }
+                }
+                "sum" => Shape(vec![Dim::Fixed(1)]),
+                "argmax" => {
+                    // output = input shape with the axis dim removed (axis default 1)
+                    let axis = input_idxs.get(1).and_then(|&i| lit(i)).unwrap_or(1.0) as usize;
+                    if let Some(&first_input) = input_idxs.first() {
+                        let is = &nodes[first_input].shape;
+                        let mut od: Vec<Dim> = is.0.iter().enumerate()
+                            .filter(|(d, _)| *d != axis)
+                            .map(|(_, d)| d.clone())
+                            .collect();
+                        if od.is_empty() { od.push(Dim::Fixed(1)); }
+                        Shape(od)
+                    } else { Shape(vec![Dim::Fixed(1)]) }
+                }
+                "range" => {
+                    let start = input_idxs.first().and_then(|&i| lit(i)).unwrap_or(0.0);
+                    let end = input_idxs.get(1).and_then(|&i| lit(i)).unwrap_or(10.0);
+                    Shape(vec![Dim::Fixed((end - start) as usize)])
                 }
                 _ => Shape(vec![Dim::Fixed(1)]),
             };
@@ -591,10 +616,10 @@ fn build_expr(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
             });
             Ok(idx)
         }
-        Expr::LiteralStr(_) => {
-            // String literals (e.g., file paths) treated as scalar for type purposes
+        Expr::LiteralStr(s) => {
+            // String literals (e.g., file paths) carried so codegen can emit them
             let idx = nodes.len();
-            nodes.push(AutogradNode { op: AutogradOp::Call { name: "literal_str".into() }, inputs: vec![], shape: Shape(vec![Dim::Fixed(1)]), dtype: DType::F32, grad_node: None });
+            nodes.push(AutogradNode { op: AutogradOp::LiteralStrVal(s.clone()), inputs: vec![], shape: Shape(vec![Dim::Fixed(1)]), dtype: DType::F32, grad_node: None });
             Ok(idx)
         }
     }

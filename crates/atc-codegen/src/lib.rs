@@ -8,12 +8,13 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub fn compile_program(graphs: &[AutogradGraph], output: &str) -> Result<()> {
     let mut out = File::create(output).map_err(|e| format!("failed to create C output file: {}", e))?;
     
-    writeln!(out, "#include \"runtime/at.h\"")?;
+    writeln!(out, "#include \"at.h\"")?;
     writeln!(out, "#include <stdio.h>")?;
     writeln!(out, "#include <stdlib.h>")?;
     writeln!(out, "#include <string.h>\n")?;
     
     writeln!(out, "int main() {{")?;
+    writeln!(out, "    at_simd_init(); // Detect SIMD (AVX2/NEON) at startup")?;
     writeln!(out, "    Arena* arena = at_arena_new(1024 * 1024 * 1024);")?;
     writeln!(out, "    size_t N_dim = 0; // Will be set from data load")?;
     
@@ -163,7 +164,7 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
         AutogradOp::Literal(val) => {
             writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
             emit_shape_init(out, node_idx, &node.shape)?;
-            writeln!(out, "    t{}.data[0] = {}f;", node_idx, val)?;
+            writeln!(out, "    t{}.data[0] = {:.1}f;", node_idx, val)?;
         }
         AutogradOp::MatMul => {
             if node.inputs.len() == 2 {
@@ -188,7 +189,7 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                     AutogradOp::Mod => "at_mod",
                     _ => unreachable!() 
                 };
-                writeln!(out, "    {}(&t{}, &t{}, &t{});", op, lhs, rhs, node_idx)?;
+                writeln!(out, "    {}(&t{}, &t{}, &t{}, arena);", op, lhs, rhs, node_idx)?;
             }
         }
         AutogradOp::Lt | AutogradOp::Gt | AutogradOp::Le | AutogradOp::Ge | AutogradOp::Eq | AutogradOp::Ne => {
@@ -206,7 +207,7 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                     AutogradOp::Ne => "at_ne",
                     _ => unreachable!() 
                 };
-                writeln!(out, "    {}(&t{}, &t{}, &t{});", op, lhs, rhs, node_idx)?;
+                writeln!(out, "    {}(&t{}, &t{}, &t{}, arena);", op, lhs, rhs, node_idx)?;
             }
         }
         AutogradOp::And | AutogradOp::Or => {
@@ -220,7 +221,7 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                     AutogradOp::Or => "at_or",
                     _ => unreachable!() 
                 };
-                writeln!(out, "    {}(&t{}, &t{}, &t{});", op, lhs, rhs, node_idx)?;
+                writeln!(out, "    {}(&t{}, &t{}, &t{}, arena);", op, lhs, rhs, node_idx)?;
             }
         }
         AutogradOp::Slice { axis, start, end } => {
@@ -246,7 +247,14 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                     writeln!(out, "    t{}.shape = (size_t*)at_arena_alloc(arena, 2 * sizeof(size_t));", node_idx)?;
                     writeln!(out, "    t{}.shape[0] = 0; t{}.shape[1] = 0;", node_idx, node_idx)?;
                     writeln!(out, "    t{}.ndim = 2;", node_idx)?;
-                    writeln!(out, "    at_load_csv(\"mnist.csv\", &t{});", node_idx)?;
+                    let fname = match node.inputs.first() {
+                        Some(&inp) => match &graph.nodes[inp].op {
+                            AutogradOp::LiteralStrVal(s) => s.clone(),
+                            _ => "mnist.csv".to_string(),
+                        },
+                        None => "mnist.csv".to_string(),
+                    };
+                    writeln!(out, "    at_load_csv(\"{}\", &t{});", fname, node_idx)?;
                     writeln!(out, "    N_dim = t{}.shape[0]; // Number of samples", node_idx)?;
                 }
                 "relu" => {
@@ -254,6 +262,13 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                         let input = node.inputs[0];
                         writeln!(out, "    Tensor t{} = t{}; // relu in-place", node_idx, input)?;
                         writeln!(out, "    at_relu(&t{});", node_idx)?;
+                    }
+                }
+                "sigmoid" => {
+                    if node.inputs.len() == 1 {
+                        let input = node.inputs[0];
+                        writeln!(out, "    Tensor t{} = t{}; // sigmoid in-place", node_idx, input)?;
+                        writeln!(out, "    at_sigmoid(&t{});", node_idx)?;
                     }
                 }
                 "softmax" => {
@@ -273,6 +288,52 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                         // Print loss each epoch (epoch variable should be in scope in training loop)
                         writeln!(out, "    printf(\"Epoch %d: loss = %.6f\\n\", epoch, t{}.data[0]);", node_idx)?;
                         writeln!(out, "    fflush(stdout);")?;
+                    }
+                }
+                "mse" => {
+                    if node.inputs.len() == 2 {
+                        let y_hat = node.inputs[0];
+                        let y = node.inputs[1];
+                        writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                        emit_shape_init(out, node_idx, &node.shape)?;
+                        writeln!(out, "    at_mse(&t{}, &t{}, &t{});", y_hat, y, node_idx)?;
+                        writeln!(out, "    printf(\"Epoch %d: loss = %.6f\\n\", epoch, t{}.data[0]);", node_idx)?;
+                        writeln!(out, "    fflush(stdout);")?;
+                    }
+                }
+                "sum" => {
+                    if node.inputs.len() >= 1 {
+                        let inp = node.inputs[0];
+                        writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                        emit_shape_init(out, node_idx, &node.shape)?;
+                        writeln!(out, "    at_sum(&t{}, &t{});", inp, node_idx)?;
+                    }
+                }
+                "argmax" => {
+                    if node.inputs.len() >= 2 {
+                        let data = node.inputs[0];
+                        let axis = match &graph.nodes[node.inputs[1]].op {
+                            AutogradOp::Literal(v) => *v as i32,
+                            _ => 1,
+                        };
+                        writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                        emit_shape_init(out, node_idx, &node.shape)?;
+                        writeln!(out, "    at_argmax(&t{}, {}, &t{});", data, axis, node_idx)?;
+                    }
+                }
+                "range" => {
+                    if node.inputs.len() >= 2 {
+                        let start = match &graph.nodes[node.inputs[0]].op {
+                            AutogradOp::Literal(v) => *v as i32,
+                            _ => 0,
+                        };
+                        let end = match &graph.nodes[node.inputs[1]].op {
+                            AutogradOp::Literal(v) => *v as i32,
+                            _ => 10,
+                        };
+                        writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                        emit_shape_init(out, node_idx, &node.shape)?;
+                        writeln!(out, "    at_range({}, {}, &t{});", start, end, node_idx)?;
                     }
                 }
                 "accuracy" => {
@@ -342,6 +403,9 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                 }
             }
         }
+        AutogradOp::LiteralStrVal(_) => {
+            // String literal (filename) — not a tensor; referenced by load_csv
+        }
         AutogradOp::ModelRef { model_name } => {
             writeln!(out, "    // Model instance: {}", model_name)?;
         }
@@ -370,27 +434,12 @@ fn emit_backward_pass(out: &mut File, graph: &AutogradGraph, loss_idx: usize, _b
         }
     }
     
-    // Determine which nodes have tensor allocations in forward pass (and are reachable)
+    // All reachable nodes produce tensors whose gradients may be referenced
+    // in the reverse pass, so allocate gradients for all of them.
     let mut has_tensor = vec![false; graph.nodes.len()];
     for (node_idx, node) in graph.nodes.iter().enumerate() {
-        if !reachable[node_idx] { continue; }
-        match &node.op {
-            AutogradOp::Variable(_) => has_tensor[node_idx] = true,
-            AutogradOp::Literal(_) => has_tensor[node_idx] = true,
-            AutogradOp::MatMul => has_tensor[node_idx] = true,
-            AutogradOp::Add | AutogradOp::Sub | AutogradOp::Mul | AutogradOp::Div => has_tensor[node_idx] = true,
-            AutogradOp::Call { name } => {
-                match name.as_str() {
-                    "load_csv" | "relu" | "softmax" | "cross_entropy" | "slice" | "tensor_lit" => {
-                        has_tensor[node_idx] = true;
-                    }
-                    _ => {}
-                }
-            }
-            AutogradOp::Slice { .. } => {
-                has_tensor[node_idx] = true;
-            }
-            _ => {}
+        if reachable[node_idx] {
+            has_tensor[node_idx] = true;
         }
     }
     
@@ -473,6 +522,13 @@ fn emit_backward_pass(out: &mut File, graph: &AutogradGraph, loss_idx: usize, _b
                             writeln!(out, "        at_relu_grad(&t{}_grad, &t{}, &t{}_grad);", node_idx, node_idx, input)?;
                         }
                     }
+                    "sigmoid" => {
+                        if node.inputs.len() == 1 {
+                            let input = node.inputs[0];
+                            writeln!(out, "        // Sigmoid backward: t{} = sigmoid(t{})", node_idx, input)?;
+                            writeln!(out, "        at_sigmoid_grad(&t{}_grad, &t{}, &t{}_grad);", node_idx, node_idx, input)?;
+                        }
+                    }
                     "softmax" => {
                         if node.inputs.len() == 1 {
                             let input = node.inputs[0];
@@ -490,6 +546,14 @@ fn emit_backward_pass(out: &mut File, graph: &AutogradGraph, loss_idx: usize, _b
                             writeln!(out, "        at_cross_entropy_grad(&t{}, &t{}, &t{}_grad);", y_hat, y, y_hat)?;
                         }
                     }
+                    "mse" => {
+                        if node.inputs.len() == 2 {
+                            let y_hat = node.inputs[0];
+                            let y = node.inputs[1];
+                            writeln!(out, "        // MSE backward: dL/dy_hat = 2*(y_hat - y)/N")?;
+                            writeln!(out, "        at_mse_grad(&t{}, &t{}, &t{}_grad);", y_hat, y, y_hat)?;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -498,6 +562,35 @@ fn emit_backward_pass(out: &mut File, graph: &AutogradGraph, loss_idx: usize, _b
                     let input = node.inputs[0];
                     writeln!(out, "        // Slice backward: axis={}, start={}, end={}", axis, start, end)?;
                     writeln!(out, "        at_slice_grad(&t{}_grad, &t{}, &t{}_grad, {}, {}, {});", node_idx, input, input, axis, start, end)?;
+                }
+            }
+            // Element-wise binary ops: accumulate grad into both inputs
+            AutogradOp::Add | AutogradOp::Sub | AutogradOp::Mul | AutogradOp::Div => {
+                if node.inputs.len() == 2 {
+                    let a = node.inputs[0];
+                    let b = node.inputs[1];
+                    match node.op {
+                        AutogradOp::Add => {
+                            writeln!(out, "        // Add backward: t{} += t{}_grad", a, node_idx)?;
+                            writeln!(out, "        at_accum_add(&t{}_grad, &t{}_grad, 1.0f);", node_idx, a)?;
+                            writeln!(out, "        at_accum_add(&t{}_grad, &t{}_grad, 1.0f);", node_idx, b)?;
+                        }
+                        AutogradOp::Sub => {
+                            writeln!(out, "        // Sub backward: t{} += t{}_grad; t{} -= t{}_grad", a, node_idx, b, node_idx)?;
+                            writeln!(out, "        at_accum_add(&t{}_grad, &t{}_grad, 1.0f);", node_idx, a)?;
+                            writeln!(out, "        at_accum_add(&t{}_grad, &t{}_grad, -1.0f);", node_idx, b)?;
+                        }
+                        AutogradOp::Mul => {
+                            writeln!(out, "        // Mul backward: t{} += t{}_grad * t{}; t{} += t{}_grad * t{}", a, node_idx, b, b, node_idx, a)?;
+                            writeln!(out, "        at_accum_mul(&t{}_grad, &t{}, &t{}_grad);", node_idx, b, a)?;
+                            writeln!(out, "        at_accum_mul(&t{}_grad, &t{}, &t{}_grad);", node_idx, a, b)?;
+                        }
+                        AutogradOp::Div => {
+                            writeln!(out, "        // Div backward: t{} += t{}_grad / t{}; t{} -= t{}_grad * t{} / t{}^2", a, node_idx, b, b, node_idx, a, b)?;
+                            writeln!(out, "        at_div_backward(&t{}_grad, &t{}, &t{}, &t{}_grad, &t{}_grad);", node_idx, a, b, a, b)?;
+                        }
+                        _ => unreachable!(),
+                    }
                 }
             }
             _ => {}
