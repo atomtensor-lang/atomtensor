@@ -33,6 +33,7 @@
 - **SIMD runtime hooks** — AVX2/NEON detection (`at_simd_init`) with scalar fallback; all element-wise ops routed through `vec_*` kernels
 - **Quantization (INT8/FP16)** — per-tensor `quantize_i8`/`dequantize_i8`, int8 `matmul_i8`, `round_fp16` (inference/export helpers)
 - **Model checkpoints** — `save`/`load` for training resumption (v0.6)
+- **Regularization** — `dropout(x, p)` inverted dropout (v0.6+)
 - **Module system** — `import "file.at"` (deferred, v0.7)
 - **Binary size** — **<100KB UPX** (2.6MB raw LTO)
 - **Compile time** — **~2.2s cold**, **~0.3s incremental**
@@ -264,7 +265,7 @@ infer():
 | **Logical** | `&&`, `||` |
 | **Unary** | `-` (neg), `!` (not) |
 | **Control Flow** | `if`/`else`, `for` loops |
-| **Built-ins** | `relu`, `sigmoid`, `tanh`, `softmax`, `cross_entropy`, `mse`, `sum`, `argmax`, `range`, `accuracy`, `load_csv`, `print`, `opt_step` |
+| **Built-ins** | `relu`, `sigmoid`, `tanh`, `dropout`, `softmax`, `cross_entropy`, `mse`, `sum`, `argmax`, `range`, `accuracy`, `load_csv`, `print`, `opt_step` |
 | **Quantization** | `quantize_i8`, `dequantize_i8`, `matmul_i8`, `round_fp16` (inference/export) |
 | **Checkpoint** | `save(model, "checkpoint.bin")`, `load(model, "checkpoint.bin")` |
 | **Modules** | `import "model.at"` |
@@ -342,9 +343,9 @@ We welcome contributors! AtomTensor is intentionally small (~3K LOC) to make it 
 
 ### Good First Issues
 
-- [ ] Implement `dropout` operator (training only)
-- [ ] Add `argmax` / `argmin` built-ins
-- [ ] Add `tanh` derivative test in `verify_autograd.py` — ✅ done (v0.6+)
+- [x] Implement `dropout` operator (training only) — done (v0.6+)
+- [ ] Add `argmax` / `argmin` built-ins — argmax done, argmin pending
+- [x] Add `tanh` derivative test in `verify_autograd.py` — done (v0.6+)
 - [ ] Improve REPL: history, tab completion
 - [ ] Add `wasm-opt` step to CI for smaller WASM
 - [ ] Document one operator end-to-end (see [COMPILER.md](docs/COMPILER.md#adding-new-operations))

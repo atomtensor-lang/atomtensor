@@ -340,6 +340,18 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                         writeln!(out, "    at_tanh(&t{});", node_idx)?;
                     }
                 }
+                "dropout" => {
+                    if node.inputs.len() == 2 {
+                        let input = node.inputs[0];
+                        let mut p: f32 = 0.5;
+                        if let AutogradOp::Literal(v) = graph.nodes[node.inputs[1]].op {
+                            p = v as f32;
+                        }
+                        writeln!(out, "    Tensor t{} = t{}; // dropout in-place", node_idx, input)?;
+                        writeln!(out, "    Tensor t{}_mask = {{0}}; // dropout mask", node_idx)?;
+                        writeln!(out, "    at_dropout(&t{}, {:.6}f, &t{}_mask, arena);", node_idx, p, node_idx)?;
+                    }
+                }
                 "softmax" => {
                     if node.inputs.len() == 1 {
                         let input = node.inputs[0];
@@ -707,6 +719,13 @@ fn emit_backward_pass(out: &mut File, graph: &AutogradGraph, loss_idx: usize, _b
                             let input = node.inputs[0];
                             writeln!(out, "        // Tanh backward: t{} = tanh(t{})", node_idx, input)?;
                             writeln!(out, "        at_tanh_grad(&t{}_grad, &t{}, &t{}_grad);", node_idx, node_idx, input)?;
+                        }
+                    }
+                    "dropout" => {
+                        if node.inputs.len() >= 2 {
+                            let input = node.inputs[0];
+                            writeln!(out, "        // Dropout backward: t{} = dropout(t{})", node_idx, input)?;
+                            writeln!(out, "        at_dropout_grad(&t{}_grad, &t{}_mask, &t{}_grad);", node_idx, node_idx, node_idx)?;
                         }
                     }
                     "softmax" => {

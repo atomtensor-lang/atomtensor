@@ -65,6 +65,7 @@ void at_or(const Tensor *a, const Tensor *b, Tensor *out, Arena *arena);
 void at_relu(Tensor *inout);
 void at_sigmoid(Tensor *inout);
 void at_tanh(Tensor *inout);
+void at_dropout(Tensor *inout, float p, Tensor *mask, Arena *arena);
 void at_softmax(Tensor *inout);
 void at_cross_entropy(const Tensor *y_hat, const Tensor *y, Tensor *loss);
 void at_mse(const Tensor *y_hat, const Tensor *y, Tensor *loss);
@@ -90,6 +91,7 @@ void at_matmul_grad(const Tensor *grad_out, const Tensor *a, const Tensor *b, Te
 void at_relu_grad(const Tensor *grad_out, const Tensor *out, Tensor *grad_in);
 void at_sigmoid_grad(const Tensor *grad_out, const Tensor *out, Tensor *grad_in);
 void at_tanh_grad(const Tensor *grad_out, const Tensor *out, Tensor *grad_in);
+void at_dropout_grad(const Tensor *grad_out, const Tensor *mask, Tensor *grad_in);
 void at_softmax_grad(const Tensor *grad_out, const Tensor *out, Tensor *grad_in);
 void at_cross_entropy_grad(const Tensor *y_hat, const Tensor *y, Tensor *grad_y_hat);
 void at_mse_grad(const Tensor *y_hat, const Tensor *y, Tensor *grad_y_hat);

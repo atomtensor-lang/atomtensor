@@ -498,6 +498,33 @@ void at_tanh(Tensor *inout) {
     }
 }
 
+void at_dropout(Tensor *inout, float p, Tensor *mask, Arena *arena) {
+    // Inverted dropout: scale kept elements by 1/(1-p) so expected value is preserved.
+    // mask stores the scaled mask (1/(1-p) for kept, 0 for dropped) so backward
+    // only needs element-wise multiply by mask.
+    size_t total = 1;
+    for(int i = 0; i < inout->ndim; i++) total *= inout->shape[i];
+    
+    // Allocate mask if needed
+    if (mask->data == NULL) {
+        mask->data = (float*)at_arena_alloc(arena, total * sizeof(float));
+    }
+    if (mask->shape == NULL) {
+        mask->shape = (size_t*)at_arena_alloc(arena, inout->ndim * sizeof(size_t));
+        for(int i = 0; i < inout->ndim; i++) mask->shape[i] = inout->shape[i];
+        mask->ndim = inout->ndim;
+    }
+    
+    float keep_prob = 1.0f - p;
+    float scale = (keep_prob > 0.0f) ? (1.0f / keep_prob) : 0.0f;
+    
+    for(size_t i = 0; i < total; i++) {
+        float m = ((float)rand() / (float)RAND_MAX) < keep_prob ? scale : 0.0f;
+        mask->data[i] = m;
+        inout->data[i] *= m;
+    }
+}
+
 void at_softmax(Tensor *inout) {
     size_t N = inout->shape[0];
     size_t C = inout->shape[1];
@@ -755,6 +782,21 @@ void at_tanh_grad(const Tensor *grad_out, const Tensor *out, Tensor *grad_in) {
     for(size_t i = 0; i < total; i++) {
         float t = out->data[i];
         grad_in->data[i] = grad_out->data[i] * (1.0f - t * t);
+    }
+}
+
+void at_dropout_grad(const Tensor *grad_out, const Tensor *mask, Tensor *grad_in) {
+    size_t total = 1;
+    for(int i = 0; i < mask->ndim; i++) total *= mask->shape[i];
+    if (grad_in->data == NULL) {
+        grad_in->data = (float*)malloc(total * sizeof(float));
+        memset(grad_in->data, 0, total * sizeof(float));
+        grad_in->shape = mask->shape;
+        grad_in->ndim = mask->ndim;
+    }
+    // grad_in = grad_out * mask (mask already contains 1/(1-p) scale)
+    for(size_t i = 0; i < total; i++) {
+        grad_in->data[i] = grad_out->data[i] * mask->data[i];
     }
 }
 

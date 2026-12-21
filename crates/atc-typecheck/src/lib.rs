@@ -37,6 +37,7 @@ impl TypeEnv {
         self.vars.insert("sigmoid".into(), (DType::F32, Shape(vec![])));
         self.vars.insert("softmax".into(), (DType::F32, Shape(vec![])));
         self.vars.insert("tanh".into(), (DType::F32, Shape(vec![])));
+        self.vars.insert("dropout".into(), (DType::F32, Shape(vec![])));
         self.vars.insert("cross_entropy".into(), (DType::F32, Shape(vec![])));
         self.vars.insert("opt_step".into(), (DType::F32, Shape(vec![])));
         self.vars.insert("accuracy".into(), (DType::F32, Shape(vec![Dim::Fixed(1)]))); // scalar output
@@ -201,7 +202,7 @@ fn infer_expr(env: &mut TypeEnv, local: &HashMap<String, (DType, Shape)>, expr: 
             }
             // Builtin functions with proper shape inference
             match name.as_str() {
-                "relu" | "softmax" | "sigmoid" | "tanh" => {
+                "relu" | "softmax" | "sigmoid" | "tanh" | "dropout" => {
                     // Element-wise: output shape = input shape (first arg)
                     if let Some(arg) = args.first() {
                         infer_expr(env, local, arg)
@@ -592,7 +593,7 @@ fn build_expr(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
             match name.as_str() {
                 "load_csv" => Shape(vec![Dim::Symbolic("N".into()), Dim::Fixed(785)]),
                 // Element-wise unary ops preserve shape
-                "relu" | "softmax" | "gelu" | "sigmoid" | "tanh" => {
+                "relu" | "softmax" | "gelu" | "sigmoid" | "tanh" | "dropout" => {
                     if let Some(&first_input) = input_idxs.first() {
                         nodes[first_input].shape.clone()
                     } else {

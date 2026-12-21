@@ -349,6 +349,72 @@ int test_add_grad() {
     return 0;
 }
 
+// Test 7: Dropout forward + backward (with fixed seed for deterministic test)
+int test_dropout_grad() {
+    printf("\n=== Test: Dropout Grad ===\n");
+    Arena* arena = at_arena_new(1024*1024);
+    
+    // Fixed seed for deterministic mask
+    srand(42);
+    
+    Tensor x = {0}, y = {0}, mask = {0};
+    x.data = (float*)at_arena_alloc(arena, 8*sizeof(float));
+    x.shape = (size_t*)at_arena_alloc(arena, 2*sizeof(size_t));
+    x.shape[0]=2; x.shape[1]=4; x.ndim=2;
+    for(int i=0;i<8;i++) x.data[i] = (float)(i+1);
+    
+    // y gets its own data buffer (not in-place alias)
+    y.data = (float*)at_arena_alloc(arena, 8*sizeof(float));
+    y.shape = (size_t*)at_arena_alloc(arena, 2*sizeof(size_t));
+    y.shape[0]=2; y.shape[1]=4; y.ndim=2;
+    memcpy(y.data, x.data, 8*sizeof(float));
+    
+    // p=0.5, keep_prob=0.5, scale=2.0
+    // With seed 42, first 8 rand() values determine mask
+    at_dropout(&y, 0.5f, &mask, arena);
+    
+    // Verify: each output is either 0 or 2*x (scale=2 for keep_prob=0.5)
+    // We just check that non-zero outputs are scaled correctly
+    int nonzero_count = 0;
+    for(int i=0;i<8;i++) {
+        if (y.data[i] != 0.0f) {
+            // Should be x * 2.0
+            float expected = x.data[i] * 2.0f;
+            if (fabsf(y.data[i] - expected) > 1e-6) {
+                printf("FAIL: Dropout forward - y[%d]=%.6f expected %.6f\n", i, y.data[i], expected);
+                return 1;
+            }
+            nonzero_count++;
+        }
+    }
+    printf("PASS: Dropout forward (%d/%d non-zero)\n", nonzero_count, 8);
+    
+    // Backward
+    Tensor y_grad = {0}, x_grad = {0};
+    y_grad.data = (float*)at_arena_alloc(arena, 8*sizeof(float));
+    y_grad.shape = y.shape; y_grad.ndim = 2;
+    for(int i=0;i<8;i++) y_grad.data[i] = 1.0f;
+    
+    x_grad.data = (float*)at_arena_alloc(arena, 8*sizeof(float));
+    x_grad.shape = x.shape; x_grad.ndim = 2;
+    memset(x_grad.data, 0, 8*sizeof(float));
+    
+    at_dropout_grad(&y_grad, &mask, &x_grad);
+    
+    // Verify: x_grad[i] = y_grad[i] * mask[i]
+    for(int i=0;i<8;i++) {
+        float expected = 1.0f * mask.data[i];
+        if (fabsf(x_grad.data[i] - expected) > 1e-6) {
+            printf("FAIL: Dropout backward - x_grad[%d]=%.6f expected %.6f (mask=%.6f)\n", i, x_grad.data[i], expected, mask.data[i]);
+            return 1;
+        }
+    }
+    printf("PASS: Dropout backward\n");
+    
+    at_arena_free(arena);
+    return 0;
+}
+
 int main() {
     int failed = 0;
     
@@ -359,6 +425,7 @@ int main() {
     failed |= test_cross_entropy_grad();
     failed |= test_slice_grad();
     failed |= test_add_grad();
+    failed |= test_dropout_grad();
     
     if (failed) {
         printf("\n=== SOME TESTS FAILED ===\n");
