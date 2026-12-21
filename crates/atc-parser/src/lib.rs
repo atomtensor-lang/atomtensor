@@ -759,6 +759,7 @@ impl Parser {
             Token::CrossEntropy => Some("cross_entropy".to_string()),
             Token::LoadCsv => Some("load_csv".to_string()),
             Token::Save => Some("save".to_string()),
+            Token::Load => Some("load".to_string()),
             Token::Print => Some("print".to_string()),
             Token::OptStep => Some("opt_step".to_string()),
             Token::Mse => Some("mse".to_string()),

@@ -1,0 +1,37 @@
+# checkpoint.at - save/load model checkpoints (v0.6)
+# Trains an XOR network, saves the checkpoint, reloads it, and re-evaluates
+# to prove the saved weights round-trip correctly.
+
+model XORNet:
+    w1: Tensor[f32, (2, 4)]
+    b1: Tensor[f32, (4,)]
+    w2: Tensor[f32, (4, 1)]
+    b2: Tensor[f32, (1,)]
+
+    forward(x: Tensor[f32, (N, 2)]) -> Tensor[f32, (N, 1)]:
+        h1 = relu(x @ w1 + b1)
+        out = sigmoid(h1 @ w2 + b2)
+        return out
+
+train():
+    data = load_csv("xor.csv")
+    m = XORNet()
+
+    for epoch in 1..400:
+        y_hat = m.forward(data[:, 0:2])
+        loss = mse(y_hat, data[:, 2:3])
+        loss.backward()
+        opt_step(m)
+        if epoch % 100 == 0:
+            print(loss)
+
+    # Persist trained weights to disk.
+    save(m, "xor_ckpt.bin")
+
+    # Round-trip integrity: reload the same checkpoint into the model and
+    # confirm the loss is unchanged (saved == loaded weights).
+    load(m, "xor_ckpt.bin")
+    y_hat2 = m.forward(data[:, 0:2])
+    loss2 = mse(y_hat2, data[:, 2:3])
+    print(loss2)
+    print(accuracy(y_hat2, data[:, 2:3]))

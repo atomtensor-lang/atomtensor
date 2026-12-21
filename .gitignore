@@ -44,3 +44,5 @@ mingw64.7z
 *.log
 # Debug output
 *_out.txt
+# Checkpoint artifacts
+*.bin

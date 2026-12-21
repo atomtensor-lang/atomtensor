@@ -32,8 +32,8 @@
 - **C99 runtime** — portable Windows/Linux/macOS/WASM, arena allocator
 - **SIMD runtime hooks** — AVX2/NEON detection (`at_simd_init`) with scalar fallback; all element-wise ops routed through `vec_*` kernels
 - **Quantization (INT8/FP16)** — per-tensor `quantize_i8`/`dequantize_i8`, int8 `matmul_i8`, `round_fp16` (inference/export helpers)
-- **Model checkpoints** — `save`/`load` for training resumption
-- **Module system** — `import "file.at"` for model reuse
+- **Model checkpoints** — `save`/`load` for training resumption (v0.6)
+- **Module system** — `import "file.at"` (deferred, v0.7)
 - **Binary size** — **<100KB UPX** (2.6MB raw LTO)
 - **Compile time** — **~2.2s cold**, **~0.3s incremental**
 - **Zero runtime deps** — pure C99 + libc
@@ -294,7 +294,7 @@ infer():
 - [x] **Autograd verification** — ≤1e-6 error vs PyTorch
 - [x] **Dynamic batch shapes** — `N` resolved from input data at runtime
 - [x] **Model checkpoints** — `save`/`load` for training resumption
-- [x] **Module system** — `import "file.at"` for model reuse
+- [ ] **Module system** — `import "file.at"` (deferred to v0.7)
 - [x] **Documentation** — 5 comprehensive guides
 
 ### ✅ v0.5 — **RELEASED** (v0.5.0)
@@ -310,6 +310,16 @@ infer():
 | **WASM target** | ✅ | `wasm32-unknown-unknown` release build (25 KB) |
 | **Binary <100KB UPX** | ✅ | 196 KB UPX (42.5% of 460 KB raw LTO; UPX 5.3.1 installed) |
 | **Compile time <2.5s cold** | ⚠️ | ~2.3s clean / ~0.1s incremental |
+| **CI / release automation** | ✅ | GitHub Actions: build + benchmark on push/tags; Windows cross-build artifact |
+
+### ✅ v0.6 — **RELEASED** (v0.6.0)
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| **Model checkpoints** | ✅ | `save(model, "path.bin")` / `load(model, "path.bin")` — binary format with name/shape verification |
+| **Checkpoint example** | ✅ | `examples/checkpoint.at` — train → save → reload → re-evaluate round trip |
+| **CI (GitHub Actions)** | ✅ | `.github/workflows/ci.yml` — `cargo build --release` + `bench/benchmark.py` on push/tags |
+| **Parser: `load` keyword** | ✅ | `load()` now parsed as a keyword function (was missing from the keyword table) |
 
 ### 📌 Deferred to v0.6+ (per roadmap scope)
 

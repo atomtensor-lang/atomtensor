@@ -477,7 +477,32 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                     }
                 }
                 "save" => {
-                    writeln!(out, "    // save() not implemented")?;
+                    let (path, names, idxs) = checkpoint_params(graph, node);
+                    if idxs.is_empty() {
+                        writeln!(out, "    // save(): no trainable params to save")?;
+                    } else {
+                        writeln!(out, "    // ========== Save checkpoint: {} ==========", path)?;
+                        writeln!(out, "    const char *save_names[] = {{ {} }};",
+                            names.iter().map(|n| format!("\"{}\"", n)).collect::<Vec<_>>().join(", "))?;
+                        writeln!(out, "    Tensor save_params[] = {{ {} }};",
+                            idxs.iter().map(|i| format!("t{}", i)).collect::<Vec<_>>().join(", "))?;
+                        writeln!(out, "    at_model_save(\"{}\", save_names, save_params, {});", path, idxs.len())?;
+                        writeln!(out, "    // ========== End Save ==========")?;
+                    }
+                }
+                "load" => {
+                    let (path, names, idxs) = checkpoint_params(graph, node);
+                    if idxs.is_empty() {
+                        writeln!(out, "    // load(): no trainable params to load")?;
+                    } else {
+                        writeln!(out, "    // ========== Load checkpoint: {} ==========", path)?;
+                        writeln!(out, "    const char *load_names[] = {{ {} }};",
+                            names.iter().map(|n| format!("\"{}\"", n)).collect::<Vec<_>>().join(", "))?;
+                        writeln!(out, "    Tensor load_params[] = {{ {} }};",
+                            idxs.iter().map(|i| format!("t{}", i)).collect::<Vec<_>>().join(", "))?;
+                        writeln!(out, "    at_model_load(\"{}\", load_names, load_params, {});", path, idxs.len())?;
+                        writeln!(out, "    // ========== End Load ==========")?;
+                    }
                 }
                 "opt_step" => {
                     // opt_step(model) — Adam update for all model params
@@ -537,6 +562,27 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
         }
     }
     Ok(())
+}
+
+// Collects the path string literal (if any) plus all trainable params
+// (Variable nodes named w*/b*) for save/load checkpoints.
+fn checkpoint_params(graph: &AutogradGraph, node: &AutogradNode) -> (String, Vec<String>, Vec<usize>) {
+    let path = node.inputs.iter().find_map(|&i| match &graph.nodes[i].op {
+        AutogradOp::LiteralStrVal(s) => Some(s.clone()),
+        _ => None,
+    }).unwrap_or_else(|| "checkpoint.bin".to_string());
+
+    let mut names = Vec::new();
+    let mut idxs = Vec::new();
+    for (n_idx, n) in graph.nodes.iter().enumerate() {
+        if let AutogradOp::Variable(vname) = &n.op {
+            if vname.starts_with('w') || vname.starts_with('b') {
+                names.push(vname.clone());
+                idxs.push(n_idx);
+            }
+        }
+    }
+    (path, names, idxs)
 }
 
 fn emit_backward_pass(out: &mut File, graph: &AutogradGraph, loss_idx: usize, _backward_call_idx: usize) -> Result<()> {
