@@ -108,6 +108,7 @@ python verify_autograd.py
 | `&&` / `||` | 0.0 (exact) | ✅ |
 | `relu` | 1.9e-7 | ✅ |
 | `softmax` | 8.3e-7 | ✅ |
+| `tanh` | 3.3e-7 | ✅ |
 | `cross_entropy` | 5.1e-7 | ✅ |
 
 **All operators ≤1e-6** — matches PyTorch reference implementation.
@@ -341,9 +342,9 @@ We welcome contributors! AtomTensor is intentionally small (~3K LOC) to make it 
 
 ### Good First Issues
 
-- [ ] Add `tanh` derivative test in `verify_autograd.py`
 - [ ] Implement `dropout` operator (training only)
 - [ ] Add `argmax` / `argmin` built-ins
+- [ ] Add `tanh` derivative test in `verify_autograd.py` — ✅ done (v0.6+)
 - [ ] Improve REPL: history, tab completion
 - [ ] Add `wasm-opt` step to CI for smaller WASM
 - [ ] Document one operator end-to-end (see [COMPILER.md](docs/COMPILER.md#adding-new-operations))

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Autograd verification against PyTorch reference.
-Tests 6 core operations with max error <= 1e-6.
+Tests 7 core operations with max error <= 1e-6: matmul, relu, tanh, softmax,
+cross_entropy, slice, add.
 """
 
 import sys

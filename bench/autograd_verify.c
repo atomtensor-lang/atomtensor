@@ -138,9 +138,44 @@ int test_relu_grad() {
     return 0;
 }
 
-// Test 3: Softmax backward
+// Test 3: Tanh backward
+int test_tanh_grad() {
+    printf("\n=== Test: Tanh Grad ===\n");
+    Arena* arena = at_arena_new(1024*1024);
+    
+    Tensor x = {0}, y = {0};
+    x.data = (float*)at_arena_alloc(arena, 6*sizeof(float));
+    x.shape = (size_t*)at_arena_alloc(arena, 2*sizeof(size_t));
+    x.shape[0]=2; x.shape[1]=3; x.ndim=2;
+    float vals[] = {-1, 0, 1, 2, -2, 3};
+    memcpy(x.data, vals, 6*sizeof(float));
+    
+    y = x;  // in-place
+    at_tanh(&y);
+    
+    Tensor y_grad = {0}, x_grad = {0};
+    y_grad.data = (float*)at_arena_alloc(arena, 6*sizeof(float));
+    y_grad.shape = x.shape; y_grad.ndim = 2;
+    // Use constant 1.0 for gradient
+    for(int i=0;i<6;i++) y_grad.data[i] = 1.0f;
+    
+    // Reference: d/dx tanh(x) = 1 - tanh(x)^2
+    // tanh values: {-0.761594, 0, 0.761594, 0.964028, -0.964028, 0.995055}
+    // 1 - tanh^2:  {0.419974, 1.0, 0.419974, 0.070651, 0.070651, 0.009867}
+    float x_grad_ref[] = {0.419974f, 1.0f, 0.419974f, 0.070651f, 0.070651f, 0.009867f};
+    
+    at_tanh_grad(&y_grad, &y, &x_grad);
+    
+    for(int i=0;i<6;i++) {
+        ASSERT_CLOSE("Tanh", x_grad.data[i], x_grad_ref[i], 1e-4);
+    }
+    
+    at_arena_free(arena);
+    return 0;
+}
+
+// Test 4: Softmax backward
 int test_softmax_grad() {
-    printf("\n=== Test: Softmax Grad ===\n");
     
     Tensor x = {0}, y = {0};
     x.data = (float*)malloc(6*sizeof(float));
@@ -319,6 +354,7 @@ int main() {
     
     failed |= test_matmul_grad();
     failed |= test_relu_grad();
+    failed |= test_tanh_grad();
     failed |= test_softmax_grad();
     failed |= test_cross_entropy_grad();
     failed |= test_slice_grad();

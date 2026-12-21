@@ -34,7 +34,9 @@ impl TypeEnv {
         self.vars.insert("load".into(), (DType::F32, Shape(vec![])));
         self.vars.insert("print".into(), (DType::F32, Shape(vec![])));
         self.vars.insert("relu".into(), (DType::F32, Shape(vec![])));
+        self.vars.insert("sigmoid".into(), (DType::F32, Shape(vec![])));
         self.vars.insert("softmax".into(), (DType::F32, Shape(vec![])));
+        self.vars.insert("tanh".into(), (DType::F32, Shape(vec![])));
         self.vars.insert("cross_entropy".into(), (DType::F32, Shape(vec![])));
         self.vars.insert("opt_step".into(), (DType::F32, Shape(vec![])));
         self.vars.insert("accuracy".into(), (DType::F32, Shape(vec![Dim::Fixed(1)]))); // scalar output
@@ -199,7 +201,7 @@ fn infer_expr(env: &mut TypeEnv, local: &HashMap<String, (DType, Shape)>, expr: 
             }
             // Builtin functions with proper shape inference
             match name.as_str() {
-                "relu" | "softmax" => {
+                "relu" | "softmax" | "sigmoid" | "tanh" => {
                     // Element-wise: output shape = input shape (first arg)
                     if let Some(arg) = args.first() {
                         infer_expr(env, local, arg)

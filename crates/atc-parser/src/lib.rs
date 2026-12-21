@@ -17,7 +17,7 @@ enum Token {
     // Keywords
     Model, Train, Infer, Forward, Backward, Tensor, F32, F16, I32,
     Return, For, In, If, LoadCsv, Relu, Softmax, CrossEntropy,
-    Adam, Sgd, Save, Load, Print, OptStep, Mse,
+    Adam, Sgd, Save, Load, Print, OptStep, Mse, Tanh,
     // Symbols
     Colon, Arrow, Comma, Dot, DotDot, At, Plus, Minus, Star, Slash,
     LParen, RParen, LBracket, RBracket, LBrace, RBrace,
@@ -371,6 +371,7 @@ impl<'a> Lexer<'a> {
             "print" => Token::Print,
             "opt_step" => Token::OptStep,
             "mse" => Token::Mse,
+            "tanh" => Token::Tanh,
             "else" => Token::Else,
             _ => Token::Ident(s),
         };
@@ -763,6 +764,7 @@ impl Parser {
             Token::Print => Some("print".to_string()),
             Token::OptStep => Some("opt_step".to_string()),
             Token::Mse => Some("mse".to_string()),
+            Token::Tanh => Some("tanh".to_string()),
             _ => None,
         };
 

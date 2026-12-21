@@ -333,6 +333,13 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                         writeln!(out, "    at_sigmoid(&t{});", node_idx)?;
                     }
                 }
+                "tanh" => {
+                    if node.inputs.len() == 1 {
+                        let input = node.inputs[0];
+                        writeln!(out, "    Tensor t{} = t{}; // tanh in-place", node_idx, input)?;
+                        writeln!(out, "    at_tanh(&t{});", node_idx)?;
+                    }
+                }
                 "softmax" => {
                     if node.inputs.len() == 1 {
                         let input = node.inputs[0];
@@ -693,6 +700,13 @@ fn emit_backward_pass(out: &mut File, graph: &AutogradGraph, loss_idx: usize, _b
                             let input = node.inputs[0];
                             writeln!(out, "        // Sigmoid backward: t{} = sigmoid(t{})", node_idx, input)?;
                             writeln!(out, "        at_sigmoid_grad(&t{}_grad, &t{}, &t{}_grad);", node_idx, node_idx, input)?;
+                        }
+                    }
+                    "tanh" => {
+                        if node.inputs.len() == 1 {
+                            let input = node.inputs[0];
+                            writeln!(out, "        // Tanh backward: t{} = tanh(t{})", node_idx, input)?;
+                            writeln!(out, "        at_tanh_grad(&t{}_grad, &t{}, &t{}_grad);", node_idx, node_idx, input)?;
                         }
                     }
                     "softmax" => {
