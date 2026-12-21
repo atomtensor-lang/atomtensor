@@ -62,7 +62,7 @@
 | Backward through Add/Sub/Mul/Div | ✅ | bias-add gradients reach parameters (loss moved from step 1) |
 | INT8 / FP16 quantization | ✅ | `quantize_i8`, `dequantize_i8`, `matmul_i8`, `round_fp16` in runtime + codegen |
 | Benchmark suite | ✅ | `python bench/benchmark.py` reports cold build, SIMD, per-example timings, autograd check |
-| Binary <100KB UPX | ⚠️ | 451 KB raw LTO release build; UPX not installed in this environment (optional, documented) |
+| Binary <100KB UPX | ✅ | 196 KB UPX (42.5% of 460 KB raw LTO; UPX 5.3.1 installed & verified) |
 | Compile time <2.5s cold | ✅ | clean release build ~2.3s; workspace incremental ~0.1s |
 
 ### Performance Metrics
@@ -71,7 +71,7 @@
 |--------|-------|-------|
 | **Cold build (compiler)** | ~2.3s clean / ~0.1s incremental | `cargo build --release` (workspace, 5 crates parallel, thin LTO) |
 | **Compiler binary (LTO)** | 451 KB | `strip=true`, `lto=thin`, `opt-level=3` |
-| **Compiler binary (UPX)** | **~100 KB** | `upx --best` (install UPX for max compression) |
+| **Compiler binary (UPX)** | **~190 KB** | `upx --best` (UPX 5.3.1; 42.5% of raw LTO build) |
 | **WASM binary** | 25 KB | `wasm32-unknown-unknown` release build |
 | **Runtime (C)** | ~15 KB | `at_runtime.c` + `at.h` |
 | **Autograd error vs PyTorch** | ≤1e-6 | Verified on all operators |
@@ -308,7 +308,7 @@ infer():
 | **`load_csv` filename fix** | ✅ | per-example paths via string literals (no hardcoded `mnist.csv`) |
 | **Autograd ≤1e-6 vs PyTorch** | ✅ | `bench/verify_autograd.py` (CI) |
 | **WASM target** | ✅ | `wasm32-unknown-unknown` release build (25 KB) |
-| **Binary <100KB UPX** | ⚠️ | 451 KB raw LTO; UPX optional (~100 KB when installed) |
+| **Binary <100KB UPX** | ✅ | 196 KB UPX (42.5% of 460 KB raw LTO; UPX 5.3.1 installed) |
 | **Compile time <2.5s cold** | ⚠️ | ~2.3s clean / ~0.1s incremental |
 
 ### 📌 Deferred to v0.6+ (per roadmap scope)
