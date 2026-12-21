@@ -346,7 +346,7 @@ We welcome contributors! AtomTensor is intentionally small (~3K LOC) to make it 
 - [x] Implement `dropout` operator (training only) — done (v0.6+)
 - [x] Add `argmax` / `argmin` built-ins — done
 - [x] Add `tanh` derivative test in `verify_autograd.py` — done (v0.6+)
-- [ ] Improve REPL: history, tab completion
+- [x] Improve REPL: history, tab completion — done (rustyline)
 - [ ] Add `wasm-opt` step to CI for smaller WASM
 - [ ] Document one operator end-to-end (see [COMPILER.md](docs/COMPILER.md#adding-new-operations))
 - [ ] GPU kernel stubs in C runtime

@@ -12,3 +12,4 @@ atc-ast = { path = "../atc-ast" }
 atc-parser = { path = "../atc-parser" }
 atc-typecheck = { path = "../atc-typecheck" }
 atc-codegen = { path = "../atc-codegen" }
+rustyline = { workspace = true }

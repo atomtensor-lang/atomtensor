@@ -7,6 +7,11 @@ use atc_ast::*;
 use atc_parser::Parser;
 use atc_typecheck::typecheck_program;
 use atc_codegen::compile_program;
+use rustyline::{Editor, error::ReadlineError, Helper};
+use rustyline::completion::Completer;
+use rustyline::validate::Validator;
+use rustyline::highlight::Highlighter;
+use rustyline::hint::Hinter;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -107,79 +112,154 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn run_repl(verbose: bool) -> Result<()> {
-    println!("AtomTensor REPL v0.3 (type 'exit' or 'quit' to quit, 'help' for commands)");
+// Simple candidate type implementing rustyline's Candidate trait
+struct SimpleCandidate(String);
+impl rustyline::completion::Candidate for SimpleCandidate {
+    fn display(&self) -> &str {
+        &self.0
+    }
+    fn replacement(&self) -> &str {
+        &self.0
+    }
+}
+
+struct REPLCompleter {
+    keywords: Vec<&'static str>,
+}
+
+impl Helper for REPLCompleter {}
+impl Completer for REPLCompleter {
+    type Candidate = SimpleCandidate;
+    fn complete(
+        &self,
+        line: &str,
+        pos: usize,
+        _ctx: &rustyline::Context<'_>,
+    ) -> std::result::Result<(usize, Vec<SimpleCandidate>), ReadlineError> {
+        let start = line[..pos].rfind(' ').map(|i| i + 1).unwrap_or(0);
+        let word = &line[start..pos];
+        let matches: Vec<SimpleCandidate> = self
+            .keywords
+            .iter()
+            .filter(|k| k.starts_with(word))
+            .map(|k| SimpleCandidate(k.to_string()))
+            .collect();
+        Ok((start, matches))
+    }
+}
+impl Validator for REPLCompleter {}
+impl Highlighter for REPLCompleter {}
+impl Hinter for REPLCompleter {
+    type Hint = String;
+    fn hint(&self, _line: &str, _pos: usize, _ctx: &rustyline::Context<'_>) -> Option<Self::Hint> {
+        None
+    }
+}
+
+fn run_repl(_verbose: bool) -> Result<()> {
+    let completer = REPLCompleter {
+        keywords: vec![
+            "model", "train", "infer", "forward", "backward", "return",
+            "for", "in", "if", "load_csv", "relu", "sigmoid", "tanh",
+            "dropout", "softmax", "cross_entropy", "adam", "sgd", "save",
+            "load", "print", "opt_step", "mse", "accuracy", "argmax", "argmin",
+            "sum", "range", "exit", "quit", "help", "clear",
+        ],
+    };
+
+    let mut rl = Editor::<REPLCompleter, rustyline::history::DefaultHistory>::new()?;
+    rl.set_helper(Some(completer));
+
+    let history_file = ".atc_history";
+    let _ = rl.load_history(history_file);
+
+    println!("AtomTensor REPL v0.3+ (type 'exit' or 'quit' to quit, 'help' for commands)");
     println!("Supports: model, train, infer blocks, expressions, and statements");
     println!("Multi-line input: enter blank line to execute, 'clear' to reset buffer");
-    
+    println!("Tab-completion: keywords and commands");
+    println!();
+
     let mut buffer = String::new();
     let mut indent_level: i32 = 0;
-    
+
     loop {
-        if buffer.is_empty() {
-            print!("atc> ");
-        } else {
-            print!("...> ");
-        }
-        io::stdout().flush()?;
-        
-        let mut line = String::new();
-        io::stdin().read_line(&mut line)?;
-        let line = line.trim_end(); // keep leading spaces for indent detection
-        
-        if line == "exit" || line == "quit" {
-            println!("Goodbye!");
-            break;
-        }
-        if line == "help" {
-            println!("Commands:");
-            println!("  model Name: field1: Tensor[f32, (M, N)], ...");
-            println!("  train(): ...");
-            println!("  infer(): ...");
-            println!("  print(x) - print tensor");
-            println!("  clear    - clear current buffer");
-            println!("  exit/quit - exit REPL");
-            println!("");
-            println!("Multi-line: type statements, blank line executes buffer");
-            continue;
-        }
-        if line == "clear" {
-            buffer.clear();
-            indent_level = 0;
-            println!("Buffer cleared");
-            continue;
-        }
-        
-        // Track indentation for multi-line blocks
-        let trimmed = line.trim_start();
-        let spaces = line.len() - trimmed.len();
-        
-        if !trimmed.is_empty() {
-            buffer.push_str(line);
-            buffer.push('\n');
-            
-            // Simple indent tracking for blocks ending with :
-            if trimmed.ends_with(':') {
-                indent_level += 1;
+        let prompt = if buffer.is_empty() { "atc> " } else { "...> " };
+        let readline = rl.readline(prompt);
+        match readline {
+            Ok(line) => {
+                if !line.trim().is_empty() {
+                    rl.add_history_entry(line.as_str());
+                }
+                let line = line.trim_end(); // keep leading spaces for indent detection
+
+                if line == "exit" || line == "quit" {
+                    println!("Goodbye!");
+                    break;
+                }
+                if line == "help" {
+                    println!("Commands:");
+                    println!("  model Name: field1: Tensor[f32, (M, N)], ...");
+                    println!("  train(): ...");
+                    println!("  infer(): ...");
+                    println!("  print(x) - print tensor");
+                    println!("  clear    - clear current buffer");
+                    println!("  exit/quit - exit REPL");
+                    println!("");
+                    println!("Multi-line: type statements, blank line executes buffer");
+                    continue;
+                }
+                if line == "clear" {
+                    buffer.clear();
+                    indent_level = 0;
+                    println!("Buffer cleared");
+                    continue;
+                }
+
+                // Track indentation for multi-line blocks
+                let trimmed = line.trim_start();
+                let spaces = line.len() - trimmed.len();
+
+                if !trimmed.is_empty() {
+                    buffer.push_str(line);
+                    buffer.push('\n');
+
+                    // Simple indent tracking for blocks ending with :
+                    if trimmed.ends_with(':') {
+                        indent_level += 1;
+                    }
+                }
+
+                // Execute on blank line when we have content and no pending indent
+                if trimmed.is_empty() && !buffer.trim().is_empty() && indent_level == 0 {
+                    let result = execute_buffer(&buffer, _verbose);
+                    match result {
+                        Ok(_) => {},
+                        Err(e) => eprintln!("Error: {}", e),
+                    }
+                    buffer.clear();
+                } else if trimmed.is_empty() && indent_level > 0 {
+                    // Blank line inside indented block - continue
+                } else if !trimmed.is_empty() && indent_level > 0 && spaces == 0 {
+                    // Dedent detected
+                    indent_level = indent_level.saturating_sub(1);
+                }
             }
-        }
-        
-        // Execute on blank line when we have content and no pending indent
-        if trimmed.is_empty() && !buffer.trim().is_empty() && indent_level == 0 {
-            let result = execute_buffer(&buffer, verbose);
-            match result {
-                Ok(_) => {},
-                Err(e) => eprintln!("Error: {}", e),
+            Err(ReadlineError::Interrupted) => {
+                println!("^C");
+                continue;
             }
-            buffer.clear();
-        } else if trimmed.is_empty() && indent_level > 0 {
-            // Blank line inside indented block - continue
-        } else if !trimmed.is_empty() && indent_level > 0 && spaces == 0 {
-            // Dedent detected
-            indent_level = indent_level.saturating_sub(1);
+            Err(ReadlineError::Eof) => {
+                println!("Goodbye!");
+                break;
+            }
+            Err(err) => {
+                eprintln!("Error: {:?}", err);
+                break;
+            }
         }
     }
-    
+
+    let _ = rl.save_history(history_file);
     Ok(())
 }
 

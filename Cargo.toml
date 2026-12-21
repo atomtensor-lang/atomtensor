@@ -15,6 +15,7 @@ license = "MIT"
 
 [workspace.dependencies]
 # No external deps — kept minimal for binary size
+rustyline = { version = "19", default-features = false }
 
 [profile.release]
 lto = "thin"
