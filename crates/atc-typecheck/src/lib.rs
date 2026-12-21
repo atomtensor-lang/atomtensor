@@ -625,6 +625,19 @@ fn build_expr(env: &mut TypeEnv, nodes: &mut Vec<AutogradNode>, var_map: &mut Ha
                         Shape(od)
                     } else { Shape(vec![Dim::Fixed(1)]) }
                 }
+                "argmin" => {
+                    // output = input shape with the axis dim removed (axis default 1)
+                    let axis = input_idxs.get(1).and_then(|&i| lit(i)).unwrap_or(1.0) as usize;
+                    if let Some(&first_input) = input_idxs.first() {
+                        let is = &nodes[first_input].shape;
+                        let mut od: Vec<Dim> = is.0.iter().enumerate()
+                            .filter(|(d, _)| *d != axis)
+                            .map(|(_, d)| d.clone())
+                            .collect();
+                        if od.is_empty() { od.push(Dim::Fixed(1)); }
+                        Shape(od)
+                    } else { Shape(vec![Dim::Fixed(1)]) }
+                }
                 "range" => {
                     let start = input_idxs.first().and_then(|&i| lit(i)).unwrap_or(0.0);
                     let end = input_idxs.get(1).and_then(|&i| lit(i)).unwrap_or(10.0);

@@ -1,0 +1,15 @@
+# examples/argmin.at
+# Demonstrate argmin builtin end-to-end
+model ArgminNet:
+    w1: Tensor[f32, (2, 3)]
+    b1: Tensor[f32, (3,)]
+
+    forward(x: Tensor[f32, (N, 2)]) -> Tensor[f32, (N,)]:
+        h = relu(x @ w1 + b1)
+        return argmin(h, 1)
+
+train():
+    data = load_csv("xor.csv")
+    m = ArgminNet()
+    y_hat = m.forward(data[:, 0:2])
+    print(y_hat)

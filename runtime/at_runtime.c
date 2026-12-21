@@ -641,6 +641,21 @@ void at_argmax(const Tensor *in, int axis, Tensor *out) {
     }
 }
 
+void at_argmin(const Tensor *in, int axis, Tensor *out) {
+    size_t N = in->shape[0];
+    size_t C = in->shape[1];
+    if (out->data == NULL) out->data = (float*)malloc(N * sizeof(float));
+    if (out->shape == NULL) out->shape = (size_t*)malloc(sizeof(size_t));
+    out->shape[0] = N;
+    out->ndim = 1;
+    for (size_t i = 0; i < N; i++) {
+        int best = 0;
+        for (size_t j = 1; j < C; j++)
+            if (in->data[i * C + j] < in->data[i * C + best]) best = (int)j;
+        out->data[i] = (float)best;
+    }
+}
+
 void at_range(int start, int end, Tensor *out) {
     size_t n = (size_t)(end - start);
     if (out->data == NULL) out->data = (float*)malloc(n * sizeof(float));

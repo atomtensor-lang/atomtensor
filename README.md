@@ -265,7 +265,7 @@ infer():
 | **Logical** | `&&`, `||` |
 | **Unary** | `-` (neg), `!` (not) |
 | **Control Flow** | `if`/`else`, `for` loops |
-| **Built-ins** | `relu`, `sigmoid`, `tanh`, `dropout`, `softmax`, `cross_entropy`, `mse`, `sum`, `argmax`, `range`, `accuracy`, `load_csv`, `print`, `opt_step` |
+| **Built-ins** | `relu`, `sigmoid`, `tanh`, `dropout`, `softmax`, `cross_entropy`, `mse`, `sum`, `argmax`, `argmin`, `range`, `accuracy`, `load_csv`, `print`, `opt_step` |
 | **Quantization** | `quantize_i8`, `dequantize_i8`, `matmul_i8`, `round_fp16` (inference/export) |
 | **Checkpoint** | `save(model, "checkpoint.bin")`, `load(model, "checkpoint.bin")` |
 | **Modules** | `import "model.at"` |
@@ -344,7 +344,7 @@ We welcome contributors! AtomTensor is intentionally small (~3K LOC) to make it 
 ### Good First Issues
 
 - [x] Implement `dropout` operator (training only) — done (v0.6+)
-- [ ] Add `argmax` / `argmin` built-ins — argmax done, argmin pending
+- [x] Add `argmax` / `argmin` built-ins — done
 - [x] Add `tanh` derivative test in `verify_autograd.py` — done (v0.6+)
 - [ ] Improve REPL: history, tab completion
 - [ ] Add `wasm-opt` step to CI for smaller WASM

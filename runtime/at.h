@@ -71,6 +71,7 @@ void at_cross_entropy(const Tensor *y_hat, const Tensor *y, Tensor *loss);
 void at_mse(const Tensor *y_hat, const Tensor *y, Tensor *loss);
 void at_sum(const Tensor *in, Tensor *out);
 void at_argmax(const Tensor *in, int axis, Tensor *out);
+void at_argmin(const Tensor *in, int axis, Tensor *out);
 void at_range(int start, int end, Tensor *out);
 void at_accuracy(const Tensor *y_hat, const Tensor *y, Tensor *acc);
 void at_load_csv(const char *path, Tensor *out);

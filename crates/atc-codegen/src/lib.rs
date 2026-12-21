@@ -397,6 +397,18 @@ fn emit_node(out: &mut File, graph: &AutogradGraph, node_idx: usize, node: &Auto
                         writeln!(out, "    at_argmax(&t{}, {}, &t{});", data, axis, node_idx)?;
                     }
                 }
+                "argmin" => {
+                    if node.inputs.len() >= 2 {
+                        let data = node.inputs[0];
+                        let axis = match &graph.nodes[node.inputs[1]].op {
+                            AutogradOp::Literal(v) => *v as i32,
+                            _ => 1,
+                        };
+                        writeln!(out, "    Tensor t{} = {{0}};", node_idx)?;
+                        emit_shape_init(out, node_idx, &node.shape)?;
+                        writeln!(out, "    at_argmin(&t{}, {}, &t{});", data, axis, node_idx)?;
+                    }
+                }
                 "range" => {
                     if node.inputs.len() >= 2 {
                         let start = match &graph.nodes[node.inputs[0]].op {
