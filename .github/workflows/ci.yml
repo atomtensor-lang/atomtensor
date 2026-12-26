@@ -46,3 +46,42 @@ jobs:
         with:
           name: atc-windows-exe
           path: target/x86_64-pc-windows-gnu/release/atc.exe
+
+  build-wasm:
+    name: Build WASM + wasm-opt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust + WASM target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Build atc.wasm
+        run: cargo build --release --target wasm32-unknown-unknown
+
+      - name: Install wasm-opt (binaryen)
+        run: |
+          BINARYEN_VERSION="version_113"
+          curl -fsSL -o binaryen.tar.gz \
+            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+          tar xzf binaryen.tar.gz
+          echo "$(pwd)/binaryen-${BINARYEN_VERSION}-x86_64-linux/bin" >> $GITHUB_PATH
+
+      - name: Measure WASM size before optimization
+        run: stat -c '%s bytes' target/wasm32-unknown-unknown/release/atc.wasm
+
+      - name: Optimize WASM with wasm-opt -Oz
+        run: |
+          wasm-opt -Oz -o target/wasm32-unknown-unknown/release/atc.wasm \
+            target/wasm32-unknown-unknown/release/atc.wasm
+
+      - name: Measure WASM size after optimization
+        run: stat -c '%s bytes' target/wasm32-unknown-unknown/release/atc.wasm
+
+      - name: Upload optimized atc.wasm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: atc-wasm
+          path: target/wasm32-unknown-unknown/release/atc.wasm

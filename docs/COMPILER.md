@@ -230,6 +230,231 @@ def test_my_op():
     pass
 ```
 
+## Worked Example: Adding `dropout` End-to-End
+
+This section documents the `dropout` operator implementation, showing how a new
+operation flows through every layer of the compiler. The pattern below applies
+to any new activation or element-wise function.
+
+### Step 1 — Runtime C (`runtime/at_runtime.c`)
+
+`at_dropout` implements **inverted dropout**: with keep probability `1 - p`,
+each element is either zeroed or scaled by `1/(1-p)`. The mask (scaled:
+`1/(1-p)` for kept, `0` for dropped) is stored in a separate tensor so the
+backward pass only needs an element-wise multiply.
+
+```c
+void at_dropout(Tensor *inout, float p, Tensor *mask, Arena *arena) {
+    size_t total = 1;
+    for (int i = 0; i < inout->ndim; i++) total *= inout->shape[i];
+
+    // Allocate mask from arena if not yet allocated
+    if (mask->data == NULL)
+        mask->data = (float *)at_arena_alloc(arena, total * sizeof(float));
+    if (mask->shape == NULL) {
+        mask->shape = (size_t *)at_arena_alloc(arena, inout->ndim * sizeof(size_t));
+        for (int i = 0; i < inout->ndim; i++)
+            mask->shape[i] = inout->shape[i];
+        mask->ndim = inout->ndim;
+    }
+
+    float keep_prob = 1.0f - p;
+    float scale     = (keep_prob > 0.0f) ? (1.0f / keep_prob) : 0.0f;
+
+    for (size_t i = 0; i < total; i++) {
+        float m = ((float)rand() / (float)RAND_MAX) < keep_prob ? scale : 0.0f;
+        mask->data[i]  = m;
+        inout->data[i] *= m;
+    }
+}
+
+void at_dropout_grad(const Tensor *grad_out, const Tensor *mask, Tensor *grad_in) {
+    size_t total = 1;
+    for (int i = 0; i < mask->ndim; i++) total *= mask->shape[i];
+    if (grad_in->data == NULL) {
+        grad_in->data = (float *)malloc(total * sizeof(float));
+        memset(grad_in->data, 0, total * sizeof(float));
+        grad_in->shape = mask->shape;
+        grad_in->ndim  = mask->ndim;
+    }
+    for (size_t i = 0; i < total; i++)
+        grad_in->data[i] = grad_out->data[i] * mask->data[i];
+}
+```
+
+Header declarations in `runtime/at.h`:
+
+```c
+void at_dropout     (Tensor *inout, float p, Tensor *mask, Arena *arena);
+void at_dropout_grad(const Tensor *grad_out, const Tensor *mask, Tensor *grad_in);
+```
+
+### Step 2 — Parser (`crates/atc-parser/src/lib.rs`)
+
+Add `Dropout` to the `Token` enum and the keyword→`Token` match table:
+
+```rust
+enum Token {
+    // ...
+    Token::Dropout => Some("dropout".to_string()),
+}
+```
+
+In the keyword-function map (inside `parse_primary`):
+
+```rust
+Token::Dropout => Some("dropout".to_string()),
+```
+
+### Step 3 — Typechecker (`crates/atc-typecheck/src/lib.rs`)
+
+Register `dropout` as a builtin (element-wise: output shape = input shape):
+
+```rust
+// In build_env:
+self.vars.insert("dropout".into(), (DType::F32, Shape(vec![])));
+
+// In infer_expr:
+"relu" | "softmax" | "gelu" | "sigmoid" | "tanh" | "dropout" => {
+    if let Some(arg) = args.first() {
+        infer_expr(env, local, arg)
+    } else {
+        Ok((DType::F32, Shape(vec![Dim::Fixed(1)])))
+    }
+}
+```
+
+### Step 4 — Codegen (`crates/atc-codegen/src/lib.rs`)
+
+**Forward pass** — emit `at_dropout` with the dropout rate extracted as a
+`f32` literal from the graph node input (not a tensor reference):
+
+```rust
+"dropout" => {
+    if node.inputs.len() == 2 {
+        let input = node.inputs[0];
+        let mut p: f32 = 0.5;
+        if let AutogradOp::Literal(v) = graph.nodes[node.inputs[1]].op {
+            p = v as f32;
+        }
+        writeln!(out, "    Tensor t{} = t{}; // dropout in-place", node_idx, input)?;
+        writeln!(out, "    Tensor t{}_mask = {{0}}; // dropout mask", node_idx)?;
+        writeln!(out, "    at_dropout(&t{}, {:.6}f, &t{}_mask, arena);",
+                 node_idx, p, node_idx)?;
+    }
+}
+```
+
+**Backward pass** (inside `emit_backward_pass`) — emit `at_dropout_grad`
+using the stored mask:
+
+```rust
+"dropout" => {
+    if node.inputs.len() >= 2 {
+        let input = node.inputs[0];
+        writeln!(out, "        // Dropout backward: t{} = dropout(t{})", node_idx, input)?;
+        writeln!(out, "        at_dropout_grad(&t{}_grad, &t{}_mask, &t{}_grad);",
+                 node_idx, node_idx, node_idx)?;
+    }
+}
+```
+
+Note: dropout is **stochastic** (random mask per forward call), so it has no
+deterministic PyTorch reference test. Instead, the C unit test
+(`bench/autograd_verify.c`) uses `srand(42)` for a deterministic seed and
+verifies that:
+
+- Every kept element is scaled by exactly `1/(1-p)`
+- Every dropped element is zero
+- Backward: `grad_in[i] == grad_out[i] * mask[i]`
+
+### Step 5 — Autograd Verification Test (`bench/autograd_verify.c`)
+
+```c
+int test_dropout_grad() {
+    srand(42);
+    // y gets its own buffer (not aliased to x)
+    y.data = (float *)at_arena_alloc(arena, 8 * sizeof(float));
+    memcpy(y.data, x.data, 8 * sizeof(float));
+    at_dropout(&y, 0.5f, &mask, arena);
+
+    // Forward: each element is 0 or x * 2.0
+    int nonzero = 0;
+    for (int i = 0; i < 8; i++)
+        if (y.data[i] != 0.0f) {
+            float expected = x.data[i] * 2.0f;
+            if (fabsf(y.data[i] - expected) > 1e-6) return 1;
+            nonzero++;
+        }
+
+    // Backward: grad_in = grad_out * mask
+    for (int i = 0; i < 8; i++)
+        if (fabsf(x_grad.data[i] - mask.data[i]) > 1e-6) return 1;
+
+    printf("PASS: Dropout forward (%d/8 non-zero)\n", nonzero);
+    printf("PASS: Dropout backward\n");
+    return 0;
+}
+```
+
+Registered in `main()`:
+
+```c
+failed |= test_dropout_grad();
+```
+
+### Step 6 — End-to-End Example (`examples/dropout.at`)
+
+```at
+model DropoutNet:
+    w1: Tensor[f32, (2, 4)]
+    b1: Tensor[f32, (4,)]
+    w2: Tensor[f32, (4, 1)]
+    b2: Tensor[f32, (1,)]
+
+    forward(x: Tensor[f32, (N, 2)]) -> Tensor[f32, (N, 1)]:
+        h1  = relu(x @ w1 + b1)
+        h1d = dropout(h1, 0.5)       # stochastic mask each epoch
+        out = sigmoid(h1d @ w2 + b2)
+        return out
+
+train():
+    data = load_csv("xor.csv")
+    m = DropoutNet()
+    for epoch in 1..1000:
+        y_hat = m.forward(data[:, 0:2])
+        loss = mse(y_hat, data[:, 2:3])
+        loss.backward()
+        opt_step(m)
+        if epoch % 200 == 0:
+            print(loss)
+    # Inference: dropout mask is regenerated per call (no-op when p=0)
+    y_hat = m.forward(data[:, 0:2])
+    print(accuracy(y_hat, data[:, 2:3]))
+```
+
+Compile:
+
+```bash
+atc examples/dropout.at -o examples/dropout.c
+gcc -Os -flto -s -I runtime examples/dropout.c runtime/at_runtime.c -o dropout.exe -lm
+```
+
+Loss oscillates around the expected range (stochastic mask introduces variance
+each epoch), confirming dropout is active during training.
+
+### Summary Table
+
+| Layer | File | Change |
+|-------|------|--------|
+| Runtime C | `runtime/at_runtime.c` | `at_dropout` + `at_dropout_grad` |
+| Header | `runtime/at.h` | Declarations |
+| Parser | `crates/atc-parser/src/lib.rs` | `Token::Dropout` + keyword match |
+| Typechecker | `crates/atc-typecheck/src/lib.rs` | Builtin registration + shape inference |
+| Codegen | `crates/atc-codegen/src/lib.rs` | Forward + backward emission |
+| Unit test | `bench/autograd_verify.c` | `test_dropout_grad` |
+| Example | `examples/dropout.at` | End-to-end training demo |
+
 ## Build Profile (Cargo.toml)
 
 ```toml
