@@ -349,6 +349,18 @@ infer():
 | **CI (GitHub Actions)** | ✅ | `.github/workflows/ci.yml` — `cargo build --release` + `bench/benchmark.py` on push/tags |
 | **Parser: `load` keyword** | ✅ | `load()` now parsed as a keyword function (was missing from the keyword table) |
 
+### ✅ v0.6+ (post-v0.6.0) — **shipped on master**
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| **`tanh` activation + autograd** | ✅ | `at_tanh` / `at_tanh_grad`; example `examples/tanh.at`; autograd err 1.0e-6 |
+| **`dropout` operator** | ✅ | Inverted dropout `at_dropout(x, p, mask)` + `at_dropout_grad`; example `examples/dropout.at` |
+| **`argmax` / `argmin` built-ins** | ✅ | `at_argmax` / `at_argmin` (per-row index); example `examples/argmin.at` |
+| **REPL history + tab-completion** | ✅ | `rustyline` v19; `.atc_history` persists across sessions |
+| **CI `wasm-opt` optimization** | ✅ | `build-wasm` job: `wasm32` build + `wasm-opt -Oz` + size measurement + artifact |
+| **Operator documentation** | ✅ | `docs/COMPILER.md` — "Worked Example: Adding `dropout` End-to-End" |
+| **`import` module system** | ✅ | v0.7 — `import "file.at"` with relative resolution, inlining, and circular-import detection |
+
 ### 📌 Deferred to v0.6+ (per roadmap scope)
 
 - **GPU backend (CUDA)** — deferred (v0.5 scope: CPU SIMD only)
