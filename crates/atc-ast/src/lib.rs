@@ -84,4 +84,10 @@ pub struct ModelDef {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum TopLevel { Model(ModelDef), Train(Vec<Stmt>), Infer(Vec<Stmt>) }
+pub enum TopLevel {
+    Model(ModelDef),
+    Train(Vec<Stmt>),
+    Infer(Vec<Stmt>),
+    /// `import "file.at"` — file path resolved relative to the importing file.
+    Import(String),
+}

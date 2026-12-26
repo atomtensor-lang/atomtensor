@@ -1,5 +1,28 @@
 # AtomTensor Language Reference
 
+## Modules (`import`, v0.7)
+
+`.at` files can reuse model/training definitions from other files:
+
+```
+program      := stmt*
+stmt         := import_stmt | model_decl | train_fn | infer_fn | ...
+import_stmt  := "import" STRING
+```
+
+```at
+import "shared/models.at"   # resolved relative to the importing file
+```
+
+- **Inlining**: at parse time, all top-level items of the imported file are
+  spliced into the importing file, so its `model` definitions are available to
+  your `train`/`infer` blocks.
+- **Relative resolution**: paths are resolved relative to the *importing*
+  file's directory.
+- **Cycle detection**: a circular import chain is rejected with a clear error
+  (`circular import: X is already being processed`).
+- **Recursive imports**: an imported file may itself import other files.
+
 ## Grammar Overview
 
 AtomTensor uses a **Python-like syntax** with **compile-time shape checking**.

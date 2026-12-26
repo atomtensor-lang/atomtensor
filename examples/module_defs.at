@@ -1,0 +1,23 @@
+# examples/module_defs.at — shared model definitions (imported by main.at)
+# Demonstrates the v0.7 import module system.
+
+model XORNet:
+    w1: Tensor[f32, (2, 4)]
+    b1: Tensor[f32, (4,)]
+    w2: Tensor[f32, (4, 1)]
+    b2: Tensor[f32, (1,)]
+
+    forward(x: Tensor[f32, (N, 2)]) -> Tensor[f32, (N, 1)]:
+        h1 = relu(x @ w1 + b1)
+        out = sigmoid(h1 @ w2 + b2)
+        return out
+
+model IrisNet:
+    w1: Tensor[f32, (4, 8)]
+    b1: Tensor[f32, (8,)]
+    w2: Tensor[f32, (8, 3)]
+    b2: Tensor[f32, (3,)]
+
+    forward(x: Tensor[f32, (N, 4)]) -> Tensor[f32, (N, 3)]:
+        h = relu(x @ w1 + b1)
+        return softmax(h @ w2 + b2)

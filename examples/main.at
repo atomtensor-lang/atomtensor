@@ -1,0 +1,17 @@
+# examples/main.at — v0.7 module system demo
+# Model definitions come from module_defs.at; training stays here.
+import "module_defs.at"
+
+train():
+    data = load_csv("xor.csv")
+    m = XORNet()
+    for epoch in 1..500:
+        y_hat = m.forward(data[:, 0:2])
+        loss = mse(y_hat, data[:, 2:3])
+        loss.backward()
+        opt_step(m)
+        if epoch % 100 == 0:
+            print(loss)
+    y_hat = m.forward(data[:, 0:2])
+    acc = accuracy(y_hat, data[:, 2:3])
+    print(acc)

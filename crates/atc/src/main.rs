@@ -81,8 +81,8 @@ fn main() -> Result<()> {
         process::exit(1);
     }
 
-    // 1. Parse
-    let ast = Parser::parse_file(&input).map_err(|e| format!("Parse failed: {}", e))?;
+    // 1. Parse (with import resolution)
+    let ast = load_program(&input).map_err(|e| format!("Parse failed: {}", e))?;
 
     // 2. Type-check + build autograd graphs
     let (_env, graphs) = typecheck_program(&ast).map_err(|e| format!("Type check failed: {}", e))?;
@@ -261,6 +261,56 @@ fn run_repl(_verbose: bool) -> Result<()> {
 
     let _ = rl.save_history(history_file);
     Ok(())
+}
+
+/// Load and parse a .at program, recursively resolving `import "file.at"`
+/// directives. Returns a flat `Vec<TopLevel>` with all imported items inlined
+/// before the importing file's own items.
+///
+/// `import` paths are resolved relative to the directory of the *importing*
+/// file. A cycle-detection set prevents infinite recursion.
+fn load_program(
+    entry: &str,
+) -> std::result::Result<Vec<atc_ast::TopLevel>, Box<dyn std::error::Error>> {
+    let mut visited: std::collections::HashSet<std::path::PathBuf> =
+        std::collections::HashSet::new();
+    let items = expand_file(entry, &mut visited)?;
+    Ok(items)
+}
+
+fn expand_file(
+    path: &str,
+    visited: &mut std::collections::HashSet<std::path::PathBuf>,
+) -> std::result::Result<Vec<atc_ast::TopLevel>, Box<dyn std::error::Error>> {
+    let canonical = std::path::Path::new(path)
+        .canonicalize()
+        .unwrap_or_else(|_| std::path::PathBuf::from(path));
+    if !visited.insert(canonical.clone()) {
+        return Err(format!(
+            "circular import: {} is already being processed",
+            canonical.display()
+        )
+        .into());
+    }
+
+    let top_level = Parser::parse_file(path)?;
+
+    let mut result: Vec<atc_ast::TopLevel> = Vec::new();
+    for item in top_level {
+        match item {
+            atc_ast::TopLevel::Import(ref p) => {
+                // Resolve relative to the directory of the importing file
+                let resolved = std::path::Path::new(path)
+                    .parent()
+                    .map(|dir| dir.join(p))
+                    .unwrap_or_else(|| std::path::PathBuf::from(p));
+                let sub = expand_file(&resolved.display().to_string(), visited)?;
+                result.extend(sub);
+            }
+            other => result.push(other),
+        }
+    }
+    Ok(result)
 }
 
 fn execute_buffer(source: &str, verbose: bool) -> Result<()> {

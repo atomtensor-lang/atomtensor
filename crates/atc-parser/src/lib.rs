@@ -17,7 +17,7 @@ enum Token {
     // Keywords
     Model, Train, Infer, Forward, Backward, Tensor, F32, F16, I32,
     Return, For, In, If, LoadCsv, Relu, Softmax, CrossEntropy,
-    Adam, Sgd, Save, Load, Print, OptStep, Mse, Tanh, Dropout,
+    Adam, Sgd, Save, Load, Print, OptStep, Mse, Tanh, Dropout, Import,
     // Symbols
     Colon, Arrow, Comma, Dot, DotDot, At, Plus, Minus, Star, Slash,
     LParen, RParen, LBracket, RBracket, LBrace, RBrace,
@@ -373,6 +373,7 @@ impl<'a> Lexer<'a> {
             "mse" => Token::Mse,
             "tanh" => Token::Tanh,
             "dropout" => Token::Dropout,
+            "import" => Token::Import,
             "else" => Token::Else,
             _ => Token::Ident(s),
         };
@@ -461,6 +462,14 @@ impl Parser {
                 let stmts = self.parse_block()?;
                 self.expect(Token::Dedent)?;
                 Ok(TopLevel::Infer(stmts))
+            }
+            Token::Import => {
+                self.advance();
+                let path = match self.advance() {
+                    Token::String(p) => p.clone(),
+                    _ => bail!("import requires a string literal: import \"file.at\""),
+                };
+                Ok(TopLevel::Import(path))
             }
             Token::Eof => bail!("unexpected EOF"),
             _ => bail!("expected model/train/infer, found {:?}", self.current()),

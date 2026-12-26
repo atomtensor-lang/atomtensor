@@ -128,6 +128,10 @@ pub fn typecheck_program(program: &[TopLevel]) -> Result<(TypeEnv, Vec<AutogradG
                 check_model(&mut env, model)?;
                 env.register_model(model.clone());
             }
+            TopLevel::Import(_) => {
+                // Imports are resolved by load_program(); if encountered here,
+                // ignore (defensive, since the pipeline normally flattens them).
+            }
             TopLevel::Train(stmts) | TopLevel::Infer(stmts) => {
                 let graph = build_autograd_graph(&mut env, stmts)?;
                 graphs.push(graph);

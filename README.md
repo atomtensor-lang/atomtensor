@@ -34,7 +34,7 @@
 - **Quantization (INT8/FP16)** — per-tensor `quantize_i8`/`dequantize_i8`, int8 `matmul_i8`, `round_fp16` (inference/export helpers)
 - **Model checkpoints** — `save`/`load` for training resumption (v0.6)
 - **Regularization** — `dropout(x, p)` inverted dropout (v0.6+)
-- **Module system** — `import "file.at"` (deferred, v0.7)
+- **Module system** — `import "file.at"` (v0.7)
 - **Binary size** — **<100KB UPX** (2.6MB raw LTO)
 - **Compile time** — **~2.2s cold**, **~0.3s incremental**
 - **Zero runtime deps** — pure C99 + libc
@@ -176,6 +176,32 @@ gcc -Os -flto -s -I../runtime xor.c ../runtime/at_runtime.c -o xor.exe -lm
 # Accuracy: 100.00%
 ```
 
+### 3b. Modules (`import`, v0.7)
+
+Split model definitions into reusable `.at` files and import them:
+
+```at
+# module_defs.at
+model XORNet:
+    w1: Tensor[f32, (2, 4)]
+    b1: Tensor[f32, (4,)]
+    forward(x: Tensor[f32, (N, 2)]) -> Tensor[f32, (N, 1)]:
+        return relu(x @ w1 + b1) @ ...
+
+# main.at
+import "module_defs.at"
+
+train():
+    m = XORNet()
+    ...
+```
+
+- `import "file.at"` resolves relative to the importing file's directory.
+- Imports are inlined at parse time (all `model`/`train`/`infer` items of the
+  imported file become available in the importing file).
+- Recursive imports are allowed; circular imports are detected and rejected.
+- Example: `examples/main.at` imports `examples/module_defs.at`.
+
 ### 4. Try the REPL
 
 ```bash
@@ -296,7 +322,7 @@ infer():
 - [x] **Autograd verification** — ≤1e-6 error vs PyTorch
 - [x] **Dynamic batch shapes** — `N` resolved from input data at runtime
 - [x] **Model checkpoints** — `save`/`load` for training resumption
-- [ ] **Module system** — `import "file.at"` (deferred to v0.7)
+- [x] **Module system** — `import "file.at"` with relative resolution, inlining, and circular-import detection (v0.7)
 - [x] **Documentation** — 5 comprehensive guides
 
 ### ✅ v0.5 — **RELEASED** (v0.5.0)
@@ -347,7 +373,7 @@ We welcome contributors! AtomTensor is intentionally small (~3K LOC) to make it 
 - [x] Add `argmax` / `argmin` built-ins — done
 - [x] Add `tanh` derivative test in `verify_autograd.py` — done (v0.6+)
 - [x] Improve REPL: history, tab completion — done (rustyline)
-- [ ] Add `wasm-opt` step to CI for smaller WASM
+- [x] Add `wasm-opt` step to CI for smaller WASM — done (v0.6+)
 - [x] Document one operator end-to-end (see [COMPILER.md](docs/COMPILER.md#worked-example-adding-dropout-end-to-end)) — dropout documented
 - [ ] GPU kernel stubs in C runtime
 
